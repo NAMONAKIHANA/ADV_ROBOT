@@ -8,7 +8,10 @@
 - 「동작」 한 번마다 demo_log.csv에 한 줄을 더한다(실습 3 시연 기록)
 """
 
+import argparse
+import copy
 import csv
+import importlib
 import importlib.util
 import json
 import math
@@ -46,6 +49,760 @@ GRIPPER_QUIET_S = 5.0
 BODY_MAX = 64 * 1024
 BUSY = "실행 중입니다. 지금 실행이 끝난 뒤 다시 누르세요."
 NOT_CONFIRMED = "확인이 빠졌습니다. 비상정지 버튼 옆에 사람이 있는지 확인하고 다시 누르세요. 로봇은 움직이지 않았습니다."
+SIM_WAYPOINT_S = 0.01
+AUTO_REMAINING_RADIUS_MM = 50.0
+DEFAULT_GRIPPER = {
+    "tip": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 172.0], [0.0, 0.0, 0.0, 1.0]],
+    "length_mm": 172.0,
+    "jaw_offset_deg": 0.0,
+    "open_mm": 111.9,
+    "closed_mm": 35.0,
+    "thick_mm": 8.0,
+    "width_mm": 14.0,
+    "jaw_length_mm": 28.0,
+}
+
+
+def _twin_obstacles_mod() -> ModuleType:
+    return importlib.import_module("twin_obstacles")
+
+
+def _twin_planner_mod() -> ModuleType:
+    return importlib.import_module("twin_planner")
+
+
+def _twin_sim_mod() -> ModuleType:
+    return importlib.import_module("twin_sim")
+
+
+def _obstacles_signature(obstacles: list[dict]) -> tuple:
+    sig = []
+    for obs in obstacles:
+        if not isinstance(obs, dict):
+            continue
+        sig.append((
+            str(obs.get("id") or ""),
+            str(obs.get("source") or ""),
+            str(obs.get("kind") or "box"),
+            round(float(obs.get("x_mm", 0.0)), 1),
+            round(float(obs.get("y_mm", 0.0)), 1),
+            round(float(obs.get("z_base_mm", 0.0)), 1),
+            round(float(obs.get("width_x_mm", 0.0)), 1),
+            round(float(obs.get("width_y_mm", 0.0)), 1),
+            round(float(obs.get("height_mm", 0.0)), 1),
+            round(float(obs.get("yaw_deg", 0.0)), 1),
+            bool(obs.get("enabled", True)),
+        ))
+    sig.sort()
+    return tuple(sig)
+
+
+def _place_from_req(req: dict, table_z_mm: float) -> tuple[float, float, float, str | None]:
+    place = req.get("place") if isinstance(req.get("place"), dict) else {}
+    px = float(place.get("x_mm", req.get("place_x_mm", req.get("x_mm"))))
+    py = float(place.get("y_mm", req.get("place_y_mm", req.get("y_mm"))))
+    z_surface = float(place.get("z_surface_mm", place.get("z_mm", req.get("z_surface_mm", req.get("place_z_mm", table_z_mm)))))
+    landing_id = place.get("landing_obstacle_id", req.get("landing_obstacle_id"))
+    return px, py, z_surface, (str(landing_id) if landing_id else None)
+
+
+def _compact_plan_for_confirm(plan: dict) -> dict:
+    return {k: v for k, v in plan.items() if k != "token"}
+
+
+def _plan_record_from_result(req: dict, plan: dict) -> dict:
+    return {
+        "req": dict(req),
+        "status": plan.get("status"),
+        "safe_path": plan.get("safe_path") or [],
+        "direct_path": plan.get("direct_path") or [],
+        "path_joints": plan.get("path_joints") or [],
+        "step_results": plan.get("step_results") or [],
+        "detour_type": plan.get("detour_type"),
+        "colliding_obstacles": plan.get("colliding_obstacles") or [],
+        "estimated_s": plan.get("estimated_s", 0.0),
+    }
+
+
+def _match_wp_joints(idx: int, wp_count: int, path_joints: list[list[float]], fallback: list[float]) -> list[float]:
+    if not path_joints:
+        return list(fallback)
+    if wp_count <= 1 or idx <= 0:
+        return list(path_joints[0])
+    if idx >= wp_count - 1:
+        return list(path_joints[-1])
+    pos = int(round(idx * (len(path_joints) - 1) / (wp_count - 1)))
+    pos = max(0, min(len(path_joints) - 1, pos))
+    return list(path_joints[pos])
+
+
+def _safe_float(raw) -> float | None:
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if math.isfinite(val) else None
+
+
+def _summarize_csv_logs(root: Path, moved: int, real: bool) -> dict:
+    d9 = Path(root) / "D9"
+    demo_path = d9 / "demo_log.csv"
+    app_path = d9 / "app_log.csv"
+
+    demo_total = 0
+    demo_completed = 0
+    demo_by_class: dict[str, int] = {}
+    demo_times: list[float] = []
+    demo_recent: list[dict] = []
+    if demo_path.exists():
+        try:
+            with demo_path.open(encoding="utf-8-sig", newline="") as f:
+                rows = list(csv.DictReader(f))
+            demo_total = len(rows)
+            for row in rows:
+                done = (row.get("결과") or "").strip() == "완주"
+                if done:
+                    demo_completed += 1
+                    cls = (row.get("물체") or "").strip() or "기타"
+                    demo_by_class[cls] = demo_by_class.get(cls, 0) + 1
+                    t_val = _safe_float(row.get("전체_s"))
+                    if t_val is not None:
+                        demo_times.append(t_val)
+            demo_recent = [
+                {
+                    "time": row.get("시각") or "",
+                    "mode": row.get("모드") or "",
+                    "result": row.get("결과") or "",
+                    "object": row.get("물체") or "",
+                    "total_s": row.get("전체_s") or "",
+                }
+                for row in rows[-5:]
+            ]
+        except (OSError, UnicodeDecodeError, csv.Error):
+            pass
+
+    app_total = 0
+    app_completed = 0
+    app_times: list[float] = []
+    if app_path.exists():
+        try:
+            with app_path.open(encoding="utf-8-sig", newline="") as f:
+                rows = list(csv.DictReader(f))
+            app_total = len(rows)
+            for row in rows:
+                done = (row.get("completed") or "").strip().lower() == "true"
+                if done:
+                    app_completed += 1
+                    t_val = _safe_float(row.get("actual_total_s"))
+                    if t_val is not None:
+                        app_times.append(t_val)
+        except (OSError, UnicodeDecodeError, csv.Error):
+            pass
+
+    return {
+        "ok": True,
+        "mode": "real" if real else "sim",
+        "moved": moved,
+        "demo_total": demo_total,
+        "demo_completed": demo_completed,
+        "demo_failed": demo_total - demo_completed,
+        "demo_by_class": demo_by_class,
+        "demo_avg_total_s": round(sum(demo_times) / len(demo_times), 2) if demo_times else None,
+        "demo_recent": demo_recent,
+        "app_total": app_total,
+        "app_completed": app_completed,
+        "app_failed": app_total - app_completed,
+        "app_avg_actual_s": round(sum(app_times) / len(app_times), 2) if app_times else None,
+    }
+
+
+class TwinRunner:
+    """디지털 트윈 실행·반복·일시정지(확인 대기)·즉시 중단 백그라운드 워커."""
+
+    def __init__(self, app: "App") -> None:
+        self.app = app
+        self._motion_lock = threading.Lock()
+        self._cond = threading.Condition()
+        self._worker: threading.Thread | None = None
+        self._state = "idle"
+        self._stop_requested = False
+        self._loop_mode = "single"
+        self._loop_current = 0
+        self._loop_total = 0
+        self._step_index = 0
+        self._step_total = 0
+        self._waypoint_index = 0
+        self._current_joints: list[float] | None = None
+        self._held_object_id: str | None = None
+        self._pending_confirm: dict | None = None
+        self._paused_scene: dict | None = None
+        self._resume_payload: dict | None = None
+        self._message = ""
+        self._error = ""
+
+    def is_active(self) -> bool:
+        with self._cond:
+            return self._state in ("running", "paused_for_confirm")
+
+    def is_paused(self) -> bool:
+        with self._cond:
+            return self._state == "paused_for_confirm"
+
+    def is_running(self) -> bool:
+        with self._cond:
+            return self._state == "running"
+
+    def paused_scene(self) -> dict | None:
+        with self._cond:
+            if self._state != "paused_for_confirm" or self._paused_scene is None:
+                return None
+            return copy.deepcopy(self._paused_scene)
+
+    def status(self) -> dict:
+        with self._cond:
+            return {
+                "ok": True,
+                "state": self._state,
+                "stop_requested": self._stop_requested,
+                "loop_mode": self._loop_mode,
+                "loop_current": self._loop_current,
+                "loop_total": self._loop_total,
+                "step_index": self._step_index,
+                "step_total": self._step_total,
+                "waypoint_index": self._waypoint_index,
+                "current_joints": list(self._current_joints) if self._current_joints is not None else None,
+                "held_object_id": self._held_object_id,
+                "pending_confirm": copy.deepcopy(self._pending_confirm) if self._pending_confirm is not None else None,
+                "message": self._message,
+                "error": self._error,
+            }
+
+    def reset_idle(self) -> None:
+        with self._cond:
+            if self._state in ("running", "paused_for_confirm"):
+                return
+            self._state = "idle"
+            self._stop_requested = False
+            self._loop_mode = "single"
+            self._loop_current = 0
+            self._loop_total = 0
+            self._step_index = 0
+            self._step_total = 0
+            self._waypoint_index = 0
+            self._current_joints = None
+            self._held_object_id = None
+            self._pending_confirm = None
+            self._paused_scene = None
+            self._resume_payload = None
+            self._message = ""
+            self._error = ""
+
+    def _is_stop_requested(self) -> bool:
+        with self._cond:
+            return self._stop_requested
+
+    def _interruptible_wait(self, seconds: float) -> bool:
+        if seconds <= 0:
+            return not self._is_stop_requested()
+        deadline = time.monotonic() + seconds
+        with self._cond:
+            while not self._stop_requested:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return True
+                self._cond.wait(timeout=min(left, 0.1))
+            return False
+
+    def start(self, token: str, body: dict) -> dict:
+        if not self._motion_lock.acquire(blocking=False):
+            raise Reply(BUSY, 409)
+        try:
+            plan_record = self.app.vault.consume(token)
+            if plan_record is None:
+                raise Reply("확인 번호가 없거나 만료·사용되었거나 장애물이 변경되었습니다. 경로를 다시 계획하세요.", 400)
+            req = dict(plan_record.get("req") or {})
+            loop_mode = str(body.get("loop_mode") or req.get("loop_mode") or (
+                "fixed_sequence" if req.get("action") == "macro" else "single"
+            ))
+            raw_repeat = body.get("repeat_count", req.get("repeat_count", 1))
+            try:
+                repeat_count = max(1, int(raw_repeat))
+            except (TypeError, ValueError):
+                raise Reply("반복 횟수는 1 이상의 정수여야 합니다.", 400) from None
+
+            if loop_mode == "auto_remaining":
+                default_rescan = True
+            else:
+                default_rescan = bool(self.app.real and repeat_count > 1)
+            rescan_each_loop = bool(body.get("rescan_each_loop", req.get("rescan_each_loop", default_rescan)))
+            sim_respawn = bool(body.get("sim_respawn", req.get("sim_respawn", False)))
+            sim_auto_continue = bool(body.get("sim_auto_continue", req.get("sim_auto_continue", False)))
+            initial_obs_sig = _obstacles_signature(self.app._combined_obstacles())
+            step_total = len(req.get("steps") or [req]) if req.get("action") == "macro" and loop_mode != "auto_remaining" else 1
+
+            with self._cond:
+                self._state = "running"
+                self._stop_requested = False
+                self._loop_mode = loop_mode
+                self._loop_current = 1
+                self._loop_total = 0 if loop_mode == "auto_remaining" else repeat_count
+                self._step_index = 0
+                self._step_total = step_total
+                self._waypoint_index = 0
+                self._pending_confirm = None
+                self._paused_scene = None
+                self._resume_payload = None
+                self._message = "실행을 시작합니다."
+                self._error = ""
+                worker = threading.Thread(
+                    target=self._run,
+                    args=(
+                        plan_record,
+                        loop_mode,
+                        repeat_count,
+                        rescan_each_loop,
+                        sim_respawn,
+                        sim_auto_continue,
+                        initial_obs_sig,
+                    ),
+                    daemon=True,
+                    name="d9-twin-runner",
+                )
+                self._worker = worker
+                worker.start()
+        except BaseException:
+            self._motion_lock.release()
+            raise
+        return {"ok": True, "started": True}
+
+    def resume(self, token: str, override_plan_token: str | None = None) -> dict:
+        with self._cond:
+            if self._state != "paused_for_confirm" or self._pending_confirm is None:
+                raise Reply("재개 대기 중인 작업이 없습니다.", 409)
+            expected_token = self._pending_confirm["token"]
+            if not token or token != expected_token:
+                raise Reply("확인 번호가 맞지 않습니다. 현재 대기 중인 작업의 확인 번호로 다시 시도하세요.", 400)
+
+        override_tok = (override_plan_token or "").strip() or None
+        if override_tok is not None:
+            chosen = self.app.vault.consume(override_tok)
+            if chosen is None:
+                raise Reply("수정된 우회 경로 확인 번호가 유효하지 않거나 만료되었습니다. 경로를 다시 계획하세요.", 400)
+            self.app.vault.consume(expected_token)
+        else:
+            chosen = self.app.vault.consume(expected_token)
+            if chosen is None:
+                raise Reply("장애물 변경 등으로 확인 번호가 만료되었습니다. 경로를 다시 계획하세요.", 400)
+
+        with self._cond:
+            if self._state != "paused_for_confirm" or self._pending_confirm is None or self._pending_confirm["token"] != expected_token:
+                raise Reply("작업 상태가 변경되어 재개할 수 없습니다.", 409)
+            self._pending_confirm = None
+            self._paused_scene = None
+            self._resume_payload = {"action": "resume", "plan": chosen}
+            self._state = "running"
+            self._message = "작업을 재개합니다."
+            self._cond.notify_all()
+        return {"ok": True, "resumed": True}
+
+    def request_stop(self) -> dict:
+        stale_token = None
+        with self._cond:
+            self._stop_requested = True
+            state = self._state
+            if state == "paused_for_confirm":
+                if self._pending_confirm is not None:
+                    stale_token = self._pending_confirm.get("token")
+                    self._pending_confirm = None
+                self._paused_scene = None
+                self._resume_payload = {"action": "stop"}
+                self._message = "중단을 요청했습니다."
+                self._cond.notify_all()
+            elif state == "running":
+                self._message = "현재 구간이 끝나면 정지합니다..."
+                self._cond.notify_all()
+        if stale_token:
+            self.app.vault.consume(stale_token)
+        return {"ok": True, "stopping": True, "state": state}
+
+    def stop_and_join(self, timeout: float = 2.0) -> None:
+        self.request_stop()
+        with self._cond:
+            worker = self._worker
+        if worker is not None and worker.is_alive() and worker is not threading.current_thread():
+            worker.join(timeout=timeout)
+
+    def _finish(self, state: str, message: str = "", error: str = "") -> None:
+        stale_token = None
+        with self._cond:
+            if self._pending_confirm is not None:
+                stale_token = self._pending_confirm.get("token")
+            self._pending_confirm = None
+            self._paused_scene = None
+            self._resume_payload = None
+            self._state = state
+            self._message = message
+            self._error = error
+            self._cond.notify_all()
+        if stale_token:
+            self.app.vault.consume(stale_token)
+
+    def _wait_for_confirm(
+        self,
+        reason: str,
+        token: str,
+        plan_result: dict,
+        *,
+        next_object: dict | None,
+        loop_idx: int,
+        step_idx: int,
+        paused_scene: dict,
+    ) -> dict | None:
+        pending = {
+            "token": token,
+            "reason": reason,
+            "plan": _compact_plan_for_confirm(plan_result),
+            "next_object": next_object,
+            "loop_index": loop_idx,
+            "step_index": step_idx,
+        }
+        with self._cond:
+            if self._stop_requested:
+                discard_tok = token
+            else:
+                discard_tok = None
+                self._state = "paused_for_confirm"
+                self._pending_confirm = pending
+                self._paused_scene = paused_scene
+                self._resume_payload = None
+                self._message = reason
+                self._cond.notify_all()
+                while not self._stop_requested and self._resume_payload is None:
+                    self._cond.wait(timeout=0.2)
+                self._paused_scene = None
+                if self._stop_requested or (self._resume_payload and self._resume_payload.get("action") == "stop"):
+                    if self._pending_confirm is not None:
+                        discard_tok = self._pending_confirm.get("token")
+                    self._pending_confirm = None
+                    self._resume_payload = None
+                else:
+                    payload = self._resume_payload
+                    self._resume_payload = None
+                    self._state = "running"
+                    return payload.get("plan")
+        if discard_tok:
+            self.app.vault.consume(discard_tok)
+        return None
+
+    def _exec_plan(self, plan_record: dict, robot_io, robot, gripper, limits) -> bool:
+        safe_path = plan_record.get("safe_path") or []
+        path_joints = plan_record.get("path_joints") or []
+        if not safe_path:
+            return True
+        wp_count = len(safe_path)
+        fallback_q = (
+            list(self.app.sim.snapshot()["current_joints"])
+            if not self.app.real and self.app.sim is not None
+            else (list(self._current_joints) if self._current_joints is not None else list(limits.home_joints_deg or (0.0,) * 6))
+        )
+        wait_s = pick_engine.gripper_wait_s(self.app.root) if self.app.real else 0.0
+
+        for idx, wp in enumerate(safe_path):
+            if self._is_stop_requested():
+                return False
+            wp_joints = _match_wp_joints(idx, wp_count, path_joints, fallback_q)
+            if self.app.real:
+                pose = robot_io.Pose(
+                    float(wp["x_mm"]),
+                    float(wp["y_mm"]),
+                    float(wp["z_mm"]),
+                    (float(wp["rx_deg"]), float(wp["ry_deg"]), float(wp["rz_deg"])),
+                )
+                req_speed = _safe_float(wp.get("speed_mm_s"))
+                cap = float(limits.speed_max_mm_s)
+                speed = cap if req_speed is None or req_speed <= 0.0 else min(req_speed, cap)
+                robot_io.move_to(robot, limits, pose, speed, xy_free=False)
+                try:
+                    live_q = [round(float(j), 3) + 0.0 for j in robot.joints_deg()]
+                except Exception:
+                    live_q = wp_joints
+                grip_act = str(wp.get("gripper_action") or "").strip().lower()
+                if grip_act == "close":
+                    gripper.grip()
+                    with self._cond:
+                        self._held_object_id = wp.get("object_id")
+                    if not self._interruptible_wait(wait_s):
+                        return False
+                elif grip_act == "open":
+                    gripper.release()
+                    with self._cond:
+                        self._held_object_id = None
+                    if not self._interruptible_wait(wait_s):
+                        return False
+                with self._cond:
+                    self._waypoint_index = idx
+                    self._step_index = int(wp.get("step_index", 0))
+                    self._current_joints = live_q
+                    self._message = f"이동 중: {wp.get('name', idx + 1)}"
+                fallback_q = live_q
+            else:
+                all_obs = self.app._combined_obstacles()
+                self.app.sim.apply_waypoint(wp, wp_joints, all_obstacles=all_obs)
+                snap = self.app.sim.snapshot()
+                with self._cond:
+                    self._waypoint_index = idx
+                    self._step_index = int(wp.get("step_index", 0))
+                    self._current_joints = list(snap["current_joints"])
+                    self._held_object_id = snap["held_object_id"]
+                    self._message = f"시뮬레이션: {wp.get('name', idx + 1)}"
+                if not self._interruptible_wait(SIM_WAYPOINT_S):
+                    return False
+        return not self._is_stop_requested()
+
+    def _read_loop_scene(self, robot_io, robot, limits, *, do_scan: bool) -> tuple[object, list[float], list[dict], list[dict], float]:
+        if not self.app.real:
+            snap = self.app.sim.snapshot()
+            with self.app.twin_state_lock:
+                self.app._twin_objects_cache = [dict(o) for o in snap["objects"]]
+                self.app._table_z_mm = snap["table_z_mm"]
+                auto_obs = [dict(o) for o in (self.app._auto_obstacles or snap["auto_obstacles"])]
+            all_obs = self.app._combined_obstacles(auto_override=auto_obs)
+            rio = _twin_planner_mod()._load_deps(self.app.root)[1]
+            p = snap["current_pose"]
+            cur_pose = rio.Pose(p[0], p[1], p[2], (p[3], p[4], p[5]))
+            return cur_pose, list(snap["current_joints"]), list(snap["objects"]), all_obs, float(snap["table_z_mm"])
+
+        flange_pose = robot.tool_pose()
+        cur_pose = robot_io.to_tip(limits, flange_pose)
+        cur_joints = [float(j) for j in robot.joints_deg()]
+        if do_scan:
+            setup = self.app.camera_setup()
+            if setup == "eye_in_hand" and limits.home_joints_deg is not None:
+                diff = max(abs(a - b) for a, b in zip(cur_joints, limits.home_joints_deg))
+                if diff > robot_io.HOME_TOL_DEG:
+                    raise Reply(f"손목 카메라 재스캔은 촬영 대기 자세에서만 가능합니다(관절 차이 {diff:.1f}°).")
+            scan = _twin_obstacles_mod().scan_real_scene(
+                self.app.root,
+                self.app.camera,
+                limits,
+                joints_deg=cur_joints,
+                camera_setup=setup,
+                fallback_objects_csv=None,
+            )
+            objects = [dict(o) for o in scan.get("objects") or []]
+            auto_obs = [dict(o) for o in scan.get("auto_obstacles") or []]
+            table_z = float(scan.get("table_z_mm", 0.0))
+            (x_lo, x_hi), (y_lo, y_hi), _ = limits.workspace_mm
+            arm_warn = (setup == "eye_to_hand") and (x_lo <= cur_pose.x_mm <= x_hi) and (y_lo <= cur_pose.y_mm <= y_hi)
+            with self.app.twin_state_lock:
+                self.app._twin_objects_cache = objects
+                self.app._auto_obstacles = auto_obs
+                self.app._table_z_mm = table_z
+                self.app._arm_in_view_warning = arm_warn
+                self.app._has_scanned = True
+        else:
+            with self.app.twin_state_lock:
+                objects = [dict(o) for o in self.app._twin_objects_cache]
+                table_z = float(self.app._table_z_mm)
+        all_obs = self.app._combined_obstacles()
+        return cur_pose, cur_joints, objects, all_obs, table_z
+
+    def _run(
+        self,
+        initial_plan: dict,
+        loop_mode: str,
+        repeat_count: int,
+        rescan_each_loop: bool,
+        sim_respawn: bool,
+        sim_auto_continue: bool,
+        initial_obs_sig: tuple,
+    ) -> None:
+        robot_io = None
+        robot = None
+        gripper = None
+        try:
+            if self.app.real:
+                robot_io, limits = self.app._robot()
+                robot = robot_io.connect(True, limits)
+                gripper = pick_engine.connect_gripper(True, limits, robot, self.app.root, name=None)
+            else:
+                limits = self.app.sim.limits
+
+            req = dict(initial_plan.get("req") or {})
+            prev_obs_sig = initial_obs_sig
+            planner = _twin_planner_mod()
+
+            # 루프 1: 이미 계획·승인된 경로 실행
+            if not self._exec_plan(initial_plan, robot_io, robot, gripper, limits):
+                self._finish("stopped", message="작업을 중단했습니다.")
+                return
+
+            if loop_mode == "auto_remaining":
+                loop_idx = 1
+                while not self._is_stop_requested():
+                    cur_pose, cur_joints, objects, all_obs, table_z = self._read_loop_scene(
+                        robot_io, robot, limits, do_scan=True
+                    )
+                    px, py, z_surface, landing_id = _place_from_req(req, table_z)
+                    remaining = [
+                        o for o in objects
+                        if math.hypot(float(o["x_mm"]) - px, float(o["y_mm"]) - py) > AUTO_REMAINING_RADIUS_MM
+                    ]
+                    if not remaining:
+                        self._finish("done", message="남은 물체가 없습니다. 작업을 완료했습니다.")
+                        return
+                    remaining.sort(key=lambda o: (math.hypot(float(o["x_mm"]), float(o["y_mm"])), float(o["x_mm"]), float(o["y_mm"])))
+                    next_obj = remaining[0]
+                    loop_idx += 1
+                    with self._cond:
+                        self._loop_current = loop_idx
+                        self._loop_total = loop_idx - 1 + len(remaining)
+                    next_req = {
+                        "action": "pick_place",
+                        "object_id": str(next_obj["id"]),
+                        "object": next_obj,
+                        "place": {"x_mm": px, "y_mm": py, "z_surface_mm": z_surface, "landing_obstacle_id": landing_id},
+                        "via_points": req.get("via_points") or [],
+                        "speed_mm_s": req.get("speed_mm_s"),
+                    }
+                    gripper_shape = self.app._gripper_shape_safe(limits)
+                    next_plan = planner.plan_request(
+                        next_req,
+                        root=self.app.root,
+                        limits=limits,
+                        gripper=gripper_shape,
+                        current_pose=cur_pose,
+                        current_joints=cur_joints,
+                        objects=objects,
+                        obstacles=all_obs,
+                        table_z_mm=table_z,
+                        vault=self.app.vault,
+                    )
+                    if not next_plan.get("ok"):
+                        self._finish("error", message="다음 물체 경로 계획 실패", error=next_plan.get("reason") or "경로 계획 실패")
+                        return
+
+                    new_obs_sig = _obstacles_signature(all_obs)
+                    obs_changed = new_obs_sig != prev_obs_sig
+                    prev_obs_sig = new_obs_sig
+                    must_pause = self.app.real or (not sim_auto_continue)
+                    if must_pause:
+                        reason = (
+                            f"다음 물체({next_obj.get('class', '물체')} {next_obj.get('id')}) 이동 전 확인이 필요합니다."
+                        )
+                        if obs_changed:
+                            reason = f"장애물 변경이 감지되었습니다. {reason}"
+                        if next_plan.get("status") == "detour_proposed":
+                            reason = f"우회 경로가 제안되었습니다({next_plan.get('detour_summary')}). {reason}"
+                        paused_scene = {
+                            "pose": cur_pose,
+                            "joints": list(cur_joints),
+                            "objects": objects,
+                            "obstacles": all_obs,
+                            "table_z_mm": table_z,
+                        }
+                        chosen = self._wait_for_confirm(
+                            reason,
+                            next_plan["token"],
+                            next_plan,
+                            next_object=next_obj,
+                            loop_idx=loop_idx,
+                            step_idx=0,
+                            paused_scene=paused_scene,
+                        )
+                        if chosen is None:
+                            self._finish("stopped", message="작업을 중단했습니다.")
+                            return
+                    else:
+                        chosen = self.app.vault.consume(next_plan["token"]) or _plan_record_from_result(next_req, next_plan)
+
+                    if not self._exec_plan(chosen, robot_io, robot, gripper, limits):
+                        self._finish("stopped", message="작업을 중단했습니다.")
+                        return
+                self._finish("stopped", message="작업을 중단했습니다.")
+                return
+
+            # fixed_sequence / single 반복 루프
+            for loop_idx in range(2, repeat_count + 1):
+                if self._is_stop_requested():
+                    self._finish("stopped", message="작업을 중단했습니다.")
+                    return
+                with self._cond:
+                    self._loop_current = loop_idx
+                    self._loop_total = repeat_count
+                    self._waypoint_index = 0
+                if not self.app.real and sim_respawn:
+                    self.app.sim.respawn_for_fixed_loop(req.get("steps") or [req])
+                cur_pose, cur_joints, objects, all_obs, table_z = self._read_loop_scene(
+                    robot_io, robot, limits, do_scan=rescan_each_loop
+                )
+                gripper_shape = self.app._gripper_shape_safe(limits)
+                next_plan = planner.plan_request(
+                    req,
+                    root=self.app.root,
+                    limits=limits,
+                    gripper=gripper_shape,
+                    current_pose=cur_pose,
+                    current_joints=cur_joints,
+                    objects=objects,
+                    obstacles=all_obs,
+                    table_z_mm=table_z,
+                    vault=self.app.vault,
+                )
+                if not next_plan.get("ok"):
+                    self._finish("error", message=f"루프 {loop_idx} 경로 계획 실패", error=next_plan.get("reason") or "경로 계획 실패")
+                    return
+
+                new_obs_sig = _obstacles_signature(all_obs)
+                obs_changed = new_obs_sig != prev_obs_sig
+                prev_obs_sig = new_obs_sig
+                is_detour = next_plan.get("status") == "detour_proposed"
+                must_pause = (is_detour or obs_changed) if self.app.real else (not sim_auto_continue and (is_detour or obs_changed))
+                if must_pause:
+                    reason = (
+                        f"루프 {loop_idx}/{repeat_count} 재실행 전 확인이 필요합니다: "
+                        + (f"우회 경로({next_plan.get('detour_summary')})" if is_detour else "장애물 변경 감지")
+                    )
+                    paused_scene = {
+                        "pose": cur_pose,
+                        "joints": list(cur_joints),
+                        "objects": objects,
+                        "obstacles": all_obs,
+                        "table_z_mm": table_z,
+                    }
+                    chosen = self._wait_for_confirm(
+                        reason,
+                        next_plan["token"],
+                        next_plan,
+                        next_object=None,
+                        loop_idx=loop_idx,
+                        step_idx=0,
+                        paused_scene=paused_scene,
+                    )
+                    if chosen is None:
+                        self._finish("stopped", message="작업을 중단했습니다.")
+                        return
+                else:
+                    chosen = self.app.vault.consume(next_plan["token"]) or _plan_record_from_result(req, next_plan)
+
+                if not self._exec_plan(chosen, robot_io, robot, gripper, limits):
+                    self._finish("stopped", message="작업을 중단했습니다.")
+                    return
+
+            self._finish("done", message="작업을 완료했습니다.")
+        except BaseException as exc:
+            if self._is_stop_requested():
+                self._finish("stopped", message="작업을 중단했습니다.")
+            else:
+                self._finish("error", message="실행 중 오류가 발생했습니다.", error=str(exc))
+        finally:
+            if gripper is not None:
+                with suppress(Exception):
+                    gripper.disconnect()
+            if robot is not None:
+                with suppress(Exception):
+                    robot.close()
+            self._motion_lock.release()
 
 
 class Reply(Exception):
@@ -136,18 +893,13 @@ def _confirmed(body: dict) -> None:
 class App:
     """요청 하나를 처리하는 함수들과 실행 사이에 남는 상태(옮긴 수)."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, real: bool = True) -> None:
         self.root = Path(root)
+        self.real = bool(real)
         self.lock = threading.Lock()
+        self.twin_state_lock = threading.RLock()
         self.moved = 0
         self.target_path: Path | None = None
-        self.run_all = _load(self.root / "D8" / "2_run_all.py", "_d9_app_run_all")
-        self.finder = _load(self.root / "D8" / "find_cylinder.py", "_d9_app_finder") if self.run_all.FIND_BY_HEIGHT else None
-        self.camera_io = self.finder.dice_pick if self.finder else _load(self.root / "dice_pick" / "dice_pick.py", "_d9_camera")
-        self.camera = self.camera_io.CameraSession()
-        self.archive = ThreadPoolExecutor(max_workers=1, thread_name_prefix="d9-image")
-        self.archive_done = None
-        self.frame_assets = None  # (회차 ID, 배열, 저장 작업). 첫 앱 촬영 전에는 D8이 저장한 파일을 읽는다.
         self.timing_lock = threading.Lock()
         self.cycle_id = ""
         self.demo = datetime.now().strftime("%Y-%m-%d %H:%M")  # 앱을 켠 시각이 시연 하나의 이름이다
@@ -157,18 +909,127 @@ class App:
         self.watch = None
         self.watch_lock = threading.Lock()
         self.gripper_seen: float | None = None
+        self.archive_done = None
+        self.frame_assets = None  # (회차 ID, 배열, 저장 작업). 첫 앱 촬영 전에는 D8이 저장한 파일을 읽는다.
+
+        self._auto_obstacles: list[dict] = []
+        self._twin_objects_cache: list[dict] = []
+        self._table_z_mm = 0.0
+        self._arm_in_view_warning = False
+        self._has_scanned = False
+        self._vault = None
+        self._manual_obstacles = None
+        self._macros = None
+
+        if self.real:
+            self.sim = None
+            self.run_all = _load(self.root / "D8" / "2_run_all.py", "_d9_app_run_all")
+            self.finder = _load(self.root / "D8" / "find_cylinder.py", "_d9_app_finder") if self.run_all.FIND_BY_HEIGHT else None
+            self.camera_io = self.finder.dice_pick if self.finder else _load(self.root / "dice_pick" / "dice_pick.py", "_d9_camera")
+            self.camera = self.camera_io.CameraSession()
+            self.archive = ThreadPoolExecutor(max_workers=1, thread_name_prefix="d9-image")
+        else:
+            self.run_all = None
+            self.finder = None
+            self.camera_io = None
+            self.camera = None
+            self.archive = None
+            self.sim = _twin_sim_mod().SimWorld(self.root)
+            snap = self.sim.snapshot()
+            self._auto_obstacles = [dict(o) for o in snap["auto_obstacles"]]
+            self._twin_objects_cache = [dict(o) for o in snap["objects"]]
+            self._table_z_mm = float(snap["table_z_mm"])
+            tobs = _twin_obstacles_mod()
+            self._manual_obstacles = tobs.ManualObstacleStore(self.root / "D9" / "captures" / "manual_obstacles.json")
+            self._macros = tobs.MacroStore(self.root / "D9" / "captures" / "macros.json")
+            self._vault = _twin_planner_mod().PlanVault()
+
+        self.twin_runner = TwinRunner(self)
+
+    @property
+    def vault(self):
+        with self.twin_state_lock:
+            if self._vault is None:
+                self._vault = _twin_planner_mod().PlanVault()
+            return self._vault
+
+    @vault.setter
+    def vault(self, value) -> None:
+        with self.twin_state_lock:
+            self._vault = value
+
+    @property
+    def manual_obstacles(self):
+        with self.twin_state_lock:
+            if self._manual_obstacles is None:
+                self._manual_obstacles = _twin_obstacles_mod().ManualObstacleStore(
+                    self.root / "D9" / "captures" / "manual_obstacles.json"
+                )
+            return self._manual_obstacles
+
+    @manual_obstacles.setter
+    def manual_obstacles(self, value) -> None:
+        with self.twin_state_lock:
+            self._manual_obstacles = value
+
+    @property
+    def macros(self):
+        with self.twin_state_lock:
+            if self._macros is None:
+                self._macros = _twin_obstacles_mod().MacroStore(
+                    self.root / "D9" / "captures" / "macros.json"
+                )
+            return self._macros
+
+    @macros.setter
+    def macros(self, value) -> None:
+        with self.twin_state_lock:
+            self._macros = value
 
     def close(self) -> None:
+        self.twin_runner.stop_and_join(timeout=2.0)
         try:
-            self.camera.close()
+            if self.camera is not None:
+                self.camera.close()
         finally:
-            self.archive.shutdown()
+            with self.watch_lock:
+                if self.watch is not None:
+                    self.watch.close()
+                    self.watch = None
+            if self.archive is not None:
+                self.archive.shutdown()
 
     # ---------- 경로·파일 ----------
 
     def _robot(self):
         robot_io = pick_engine.load_robot_io(self.root)
         return robot_io, robot_io.load_limits(self.root / "D6" / "robot.json")
+
+    def _limits_safe(self):
+        if not self.real and self.sim is not None:
+            return self.sim.limits
+        return self._robot()[1]
+
+    def _gripper_shape_safe(self, limits) -> dict:
+        try:
+            gripper, _why = pick_engine.gripper_shape(self.root, not limits.practice, limits)
+            if gripper is not None:
+                return gripper
+        except (SystemExit, OSError, KeyError, ValueError):
+            pass
+        return copy.deepcopy(DEFAULT_GRIPPER)
+
+    def camera_setup(self) -> str:
+        t_json = _read_json(self.root / "D6" / "T_base_cam.json") or {}
+        setup = t_json.get("setup")
+        if setup in ("eye_to_hand", "eye_in_hand"):
+            return setup
+        return "eye_to_hand" if not self.real else "eye_in_hand"
+
+    def _combined_obstacles(self, auto_override: list[dict] | None = None) -> list[dict]:
+        with self.twin_state_lock:
+            auto = [dict(o) for o in (self._auto_obstacles if auto_override is None else auto_override)]
+        return auto + self.manual_obstacles.load()
 
     def _stages(self) -> list[tuple[str, Path, list[str], list[Path]]]:
         d8 = self.root / "D8"
@@ -181,11 +1042,18 @@ class App:
 
     def state(self, _body: dict) -> dict:
         return {
-            "ok": True, "real": True, "busy": self.lock.locked(), "moved": self.moved,
-            "capture_needs_enter": self.finder is None,
+            "ok": True,
+            "real": self.real,
+            "mode": "real" if self.real else "sim",
+            "busy": self.lock.locked() or self.twin_runner.is_active(),
+            "moved": self.moved,
+            "capture_needs_enter": self.real and self.finder is None,
         }
 
     def link(self, _body: dict) -> dict:
+        if not self.real:
+            gripper = "open" if self.sim.snapshot()["gripper_open"] else "closed"
+            return {"ok": True, "robot": True, "camera": True, "gripper": gripper}
         robot_io, limits = self._robot()
         robot, camera = _answers([limits.ip, CAMERA_IP])
         with self.watch_lock:
@@ -218,12 +1086,14 @@ class App:
         return "off"
 
     def check(self, _body: dict) -> dict:
-        items = readiness.run_all(self.root, True)
+        items = readiness.run_all(self.root, self.real)
         failed = sum(r["status"] == "fail" for r in items)
         return {"ok": failed == 0, "items": items, "passed": sum(r["status"] == "ok" for r in items), "failed": failed, "total": len(items)}
 
     def check_camera(self, _body: dict) -> dict:
         """촬영을 시작한 뒤에는 앱이 사용하는 카메라 연결을 확인한다."""
+        if not self.real:
+            return {"ip": "sim", "state": "connected", "frame_invalidated": False}
         camera = self.camera_io
         report = {"ip": camera.CAMERA_IP}
         try:
@@ -336,6 +1206,10 @@ class App:
         return ", ".join(r["id"] for r in readiness.run_all(self.root, True) if r["status"] == "fail")
 
     def prepare(self, _body: dict) -> dict:
+        if not self.real:
+            raise Reply("시뮬레이션 모드에서는 디지털 트윈의 계획 기능을 사용하세요.", 400)
+        if self.twin_runner.is_active():
+            raise Reply(BUSY, 409)
         began = time.perf_counter_ns()
         pick_engine.discard()  # 새로 찍다가 멈추면 전에 만든 경로가 남아 있지 않게 먼저 버린다
         self.cycle_id = uuid4().hex
@@ -392,6 +1266,10 @@ class App:
     # ---------- 동작 ----------
 
     def execute(self, body: dict) -> dict:
+        if not self.real:
+            raise Reply("시뮬레이션 모드에서는 디지털 트윈의 실행 기능을 사용하세요.", 400)
+        if self.twin_runner.is_active():
+            raise Reply(BUSY, 409)
         began = time.perf_counter_ns()
         _confirmed(body)
         failed = self._failed_checks()
@@ -449,6 +1327,10 @@ class App:
 
     def go_home(self, body: dict) -> dict:
         _confirmed(body)
+        if not self.real:
+            raise Reply("시뮬레이션 모드에서는 시뮬레이션 초기화를 사용하세요.", 400)
+        if self.twin_runner.is_active():
+            raise Reply(BUSY, 409)
         robot_io, limits = self._robot()
         robot = robot_io.connect(True, limits)
         try:
@@ -466,6 +1348,14 @@ class App:
     # ---------- 장비 테스트 (사람이 누를 때만) ----------
 
     def test_robot(self, _body: dict) -> dict:
+        if not self.real:
+            snap = self.sim.snapshot()
+            return {
+                "ok": True,
+                "reason": "시뮬레이션 로봇 상태를 읽었습니다. 실제 로봇은 움직이지 않았습니다.",
+                "tool_pose": snap["current_pose"],
+                "joints_deg": snap["current_joints"],
+            }
         robot_io, limits = self._robot()
         pose, joints = robot_io.read_now(True, limits)
         return {"ok": True, "reason": "로봇 상태를 읽었습니다. 로봇은 움직이지 않았습니다.", "tool_pose": [pose.x_mm, pose.y_mm, pose.z_mm, *pose.rotation_deg], "joints_deg": list(joints)}
@@ -481,10 +1371,57 @@ class App:
     # ---------- 디지털 트윈 ----------
 
     def twin(self, _body: dict) -> dict:
-        """작업 범위, 로봇(촬영 대기 자세)과 그리퍼, 카메라와 찍은 사진, 물체, 경로, 놓을 곳을 베이스 좌표(mm)로. 파일만 읽고 로봇에 접속하지 않는다."""
+        """작업 범위, 로봇(촬영 대기 자세)과 그리퍼, 카메라와 찍은 사진, 물체, 장애물, 매크로, 경로, 놓을 곳을 베이스 좌표(mm)로. 파일만 읽고 로봇에 접속하지 않는다."""
+        run_status = self.twin_runner.status()
+        setup = self.camera_setup()
+        macros = self.macros.load()
+
+        if not self.real:
+            snap = self.sim.snapshot()
+            limits = self.sim.limits
+            h = limits.home_pose
+            home_joints = list(limits.home_joints_deg) if limits.home_joints_deg is not None else list(snap["current_joints"])
+            with self.twin_state_lock:
+                auto_obs = [dict(o) for o in (self._auto_obstacles or snap["auto_obstacles"])]
+                arm_warn = self._arm_in_view_warning
+            obstacles = self._combined_obstacles(auto_override=auto_obs)
+            return {
+                "ok": True,
+                "real": False,
+                "mode": "sim",
+                "camera_setup": setup,
+                "box": [list(axis) for axis in limits.workspace_mm],
+                "home": list(snap["current_pose"]) if h is None else [h.x_mm, h.y_mm, h.z_mm, *h.rotation_deg],
+                "home_joints": home_joints,
+                "current_joints": list(snap["current_joints"]),
+                "current_pose": list(snap["current_pose"]),
+                "gripper_open": bool(snap["gripper_open"]),
+                "held_object_id": snap["held_object_id"],
+                "path_joints": [],
+                "camera": snap["camera"],
+                "photo": None,
+                "gripper": self._gripper_shape_safe(limits),
+                "objects": [dict(o) for o in snap["objects"]],
+                "obstacles": obstacles,
+                "macros": macros,
+                "table_z_mm": float(snap["table_z_mm"]),
+                "arm_in_view_warning": arm_warn,
+                "base_target": None,
+                "photo_fill": None,
+                "frame_id": None,
+                "path": [],
+                "grasp": None,
+                "slot": None,
+                "places": self.places({})["classes"],
+                "notes": [],
+                "grip_at": pick_engine.GRIP_AT,
+                "release_at": pick_engine.RELEASE_AT,
+                "run_status": run_status,
+            }
+
         assets = self.frame_assets
         to_base = _load(self.root / "D6" / "2_to_base.py", "to_base_twin")
-        _, limits = self._robot()
+        robot_io, limits = self._robot()
         notes, camera, objects, box = [], None, [], None
         d5 = self.root / "D5"
         mask = self._pixels("mask", assets, cv2.IMREAD_GRAYSCALE)
@@ -496,14 +1433,19 @@ class App:
                 "position": [round(float(a), 1) + 0.0 for a in t[:3, 3]], "look": [round(float(a), 4) + 0.0 for a in t[:3, 2]],
                 "up": [round(float(-a), 4) + 0.0 for a in t[:3, 1]], "fov_deg": round(math.degrees(2 * math.atan(k["cy"] / k["fy"])), 1),
                 "aspect": round(k["cx"] / k["cy"], 3),
-                "on_wrist": (_read_json(self.root / "D6" / "T_base_cam.json") or {}).get("setup") == "eye_in_hand",  # 손목 카메라는 로봇과 함께 움직인다
+                "on_wrist": setup == "eye_in_hand",  # 손목 카메라는 로봇과 함께 움직인다
             }
-            if assets is None or target is not None:
+            with self.twin_state_lock:
+                has_scanned = self._has_scanned
+                cached_objects = [dict(o) for o in self._twin_objects_cache]
+            if has_scanned:
+                objects = cached_objects
+            elif assets is None or target is not None:
                 objects = twin_objects(d5 / "objects.csv", k, t, (target["u"], target["v"]) if target else None)
-            box = self._target_box(objects, target, k, t, mask)
-            names = readiness._class_names(self.root) or {}  # objects.csv의 class는 번호다. torch가 없으면 번호 그대로
-            for o in objects:
-                o["class"] = names.get(int(o["class"]), o["class"]) if o["class"].isdigit() else o["class"]
+                box = self._target_box(objects, target, k, t, mask)
+                names = readiness._class_names(self.root) or {}  # objects.csv의 class는 번호다. torch가 없으면 번호 그대로
+                for o in objects:
+                    o["class"] = names.get(int(o["class"]), o["class"]) if o["class"].isdigit() else o["class"]
         except SystemExit as e:
             notes.append(f"카메라·물체를 그리지 못했습니다: {e}")
         if not objects:
@@ -526,13 +1468,275 @@ class App:
         fill = photo_fill(self._pixels(photo, assets, cv2.IMREAD_COLOR), mask) if photo else None
         if assets is not self.frame_assets:
             raise Reply(BUSY, 409)
+        home_list = None if h is None else [h.x_mm, h.y_mm, h.z_mm, *h.rotation_deg]
+        tip_home = None
+        if h is not None:
+            tip_p = robot_io.to_tip(limits, h)
+            tip_home = [tip_p.x_mm, tip_p.y_mm, tip_p.z_mm, *tip_p.rotation_deg]
+        with self.twin_state_lock:
+            table_z = float(self._table_z_mm)
+            arm_warn = self._arm_in_view_warning
+        cur_joints = run_status.get("current_joints") if run_status.get("current_joints") is not None else home_joints
         return {
-            "ok": True, "real": True, "box": [list(axis) for axis in limits.workspace_mm],
-            "home": None if h is None else [h.x_mm, h.y_mm, h.z_mm, *h.rotation_deg], "home_joints": home_joints, "path_joints": path_joints,
-            "camera": camera, "photo": photo, "gripper": gripper, "objects": objects, "base_target": base,
-            "photo_fill": fill, "frame_id": assets[0] if assets is not None else None,
-            "path": path, "grasp": grasp, "slot": pick_engine._latest.get("slot"), "places": self.places({})["classes"], "notes": notes,
-            "grip_at": pick_engine.GRIP_AT, "release_at": pick_engine.RELEASE_AT,  # 경로 재생 때 집고 놓는 경유점 번호
+            "ok": True,
+            "real": True,
+            "mode": "real",
+            "camera_setup": setup,
+            "box": [list(axis) for axis in limits.workspace_mm],
+            "home": home_list,
+            "home_joints": home_joints,
+            "current_joints": cur_joints,
+            "current_pose": tip_home,
+            "gripper_open": run_status.get("held_object_id") is None,
+            "held_object_id": run_status.get("held_object_id"),
+            "path_joints": path_joints,
+            "camera": camera,
+            "photo": photo,
+            "gripper": gripper,
+            "objects": objects,
+            "obstacles": self._combined_obstacles(),
+            "macros": macros,
+            "table_z_mm": table_z,
+            "arm_in_view_warning": arm_warn,
+            "base_target": base,
+            "photo_fill": fill,
+            "frame_id": assets[0] if assets is not None else None,
+            "path": path,
+            "grasp": grasp,
+            "slot": pick_engine._latest.get("slot"),
+            "places": self.places({})["classes"],
+            "notes": notes,
+            "grip_at": pick_engine.GRIP_AT,
+            "release_at": pick_engine.RELEASE_AT,  # 경로 재생 때 집고 놓는 경유점 번호
+            "run_status": run_status,
+        }
+
+    # ---------- 디지털 트윈 작업자 HMI API ----------
+
+    def twin_run_status(self, _body: dict) -> dict:
+        return self.twin_runner.status()
+
+    def manager_summary(self, _body: dict) -> dict:
+        return _summarize_csv_logs(self.root, self.moved, self.real)
+
+    def twin_scan(self, _body: dict) -> dict:
+        if self.twin_runner.is_active():
+            raise Reply(BUSY, 409)
+        setup = self.camera_setup()
+        if not self.real:
+            snap = self.sim.snapshot()
+            limits = self.sim.limits
+            (x_lo, x_hi), (y_lo, y_hi), _ = limits.workspace_mm
+            px, py = float(snap["current_pose"][0]), float(snap["current_pose"][1])
+            arm_warn = (setup == "eye_to_hand") and (x_lo <= px <= x_hi) and (y_lo <= py <= y_hi)
+            with self.twin_state_lock:
+                self._twin_objects_cache = [dict(o) for o in snap["objects"]]
+                self._auto_obstacles = [dict(o) for o in snap["auto_obstacles"]]
+                self._table_z_mm = float(snap["table_z_mm"])
+                self._arm_in_view_warning = arm_warn
+                self._has_scanned = True
+            self.vault.invalidate_all()
+            return {
+                "ok": True,
+                "objects": [dict(o) for o in snap["objects"]],
+                "obstacles": self._combined_obstacles(),
+                "table_z_mm": float(snap["table_z_mm"]),
+                "camera_setup": setup,
+                "arm_in_view_warning": arm_warn,
+            }
+
+        robot_io, limits = self._robot()
+        flange_pose, joints = robot_io.read_now(True, limits)
+        if setup == "eye_in_hand":
+            if limits.home_joints_deg is None:
+                return {
+                    "ok": False,
+                    "stage": "촬영 대기 자세",
+                    "reason": "촬영 대기 자세가 저장되어 있지 않습니다. code/D6에서 python 1_save_home.py real을 먼저 실행하세요.",
+                    "need_home": True,
+                }
+            diff = max(abs(a - b) for a, b in zip(joints, limits.home_joints_deg))
+            if diff > robot_io.HOME_TOL_DEG:
+                return {
+                    "ok": False,
+                    "stage": "촬영 대기 자세",
+                    "reason": f"로봇이 촬영 대기 자세가 아닙니다(관절 차이 최대 {diff:.1f}°, 허용 {robot_io.HOME_TOL_DEG}°). 「촬영 대기 자세로 보내기」를 누르세요.",
+                    "need_home": True,
+                }
+
+        tip_pose = robot_io.to_tip(limits, flange_pose)
+        (x_lo, x_hi), (y_lo, y_hi), _ = limits.workspace_mm
+        arm_warn = (setup == "eye_to_hand") and (x_lo <= tip_pose.x_mm <= x_hi) and (y_lo <= tip_pose.y_mm <= y_hi)
+
+        scan = _twin_obstacles_mod().scan_real_scene(
+            self.root,
+            self.camera,
+            limits,
+            joints_deg=list(joints),
+            camera_setup=setup,
+            fallback_objects_csv=None,
+        )
+        objects = [dict(o) for o in scan.get("objects") or []]
+        auto_obs = [dict(o) for o in scan.get("auto_obstacles") or []]
+        table_z = float(scan.get("table_z_mm", 0.0))
+        with self.twin_state_lock:
+            self._twin_objects_cache = objects
+            self._auto_obstacles = auto_obs
+            self._table_z_mm = table_z
+            self._arm_in_view_warning = arm_warn
+            self._has_scanned = True
+        self.vault.invalidate_all()
+        return {
+            "ok": True,
+            "objects": objects,
+            "obstacles": self._combined_obstacles(),
+            "table_z_mm": table_z,
+            "camera_setup": setup,
+            "arm_in_view_warning": arm_warn,
+        }
+
+    def twin_obstacles(self, body: dict) -> dict:
+        if self.twin_runner.is_running():
+            raise Reply(BUSY, 409)
+        action = str(body.get("action") or "").strip().lower()
+        try:
+            if action == "upsert":
+                obs = body.get("obstacle")
+                if not isinstance(obs, dict):
+                    obs = {k: v for k, v in body.items() if k != "action"}
+                self.manual_obstacles.upsert(obs)
+            elif action == "delete":
+                obs_id = str(body.get("id") or "").strip()
+                if not obs_id:
+                    raise Reply("삭제할 장애물 ID가 필요합니다.", 400)
+                self.manual_obstacles.delete(obs_id)
+            elif action == "toggle":
+                obs_id = str(body.get("id") or "").strip()
+                if not obs_id:
+                    raise Reply("전환할 장애물 ID가 필요합니다.", 400)
+                enabled = bool(body.get("enabled", True))
+                updated_auto = False
+                with self.twin_state_lock:
+                    for item in self._auto_obstacles:
+                        if item.get("id") == obs_id:
+                            item["enabled"] = enabled
+                            updated_auto = True
+                if not updated_auto:
+                    self.manual_obstacles.toggle(obs_id, enabled)
+            elif action == "clear":
+                self.manual_obstacles.clear()
+            else:
+                raise Reply(f"지원하지 않는 장애물 작업입니다: {action}", 400)
+        except ValueError as exc:
+            raise Reply(str(exc), 400) from None
+        self.vault.invalidate_all()
+        return {
+            "ok": True,
+            "obstacles": self._combined_obstacles(),
+            "manual_obstacles": self.manual_obstacles.load(),
+        }
+
+    def twin_plan(self, body: dict) -> dict:
+        planner = _twin_planner_mod()
+        rio = planner._load_deps(self.root)[1]
+
+        if not self.real:
+            snap = self.sim.snapshot()
+            limits = self.sim.limits
+            p = snap["current_pose"]
+            cur_pose = rio.Pose(p[0], p[1], p[2], (p[3], p[4], p[5]))
+            cur_joints = list(snap["current_joints"])
+            objects = [dict(o) for o in snap["objects"]]
+            with self.twin_state_lock:
+                auto_obs = [dict(o) for o in (self._auto_obstacles or snap["auto_obstacles"])]
+            obstacles = self._combined_obstacles(auto_override=auto_obs)
+            table_z = float(snap["table_z_mm"])
+        else:
+            robot_io, limits = self._robot()
+            paused = self.twin_runner.paused_scene()
+            if paused is not None:
+                cur_pose = paused["pose"]
+                cur_joints = list(paused["joints"])
+                objects = [dict(o) for o in paused["objects"]]
+                obstacles = self._combined_obstacles()
+                table_z = float(paused["table_z_mm"])
+            else:
+                flange_pose, joints = robot_io.read_now(True, limits)
+                cur_pose = robot_io.to_tip(limits, flange_pose)
+                cur_joints = [float(j) for j in joints]
+                with self.twin_state_lock:
+                    objects = [dict(o) for o in self._twin_objects_cache]
+                    table_z = float(self._table_z_mm)
+                obstacles = self._combined_obstacles()
+
+        gripper = self._gripper_shape_safe(limits)
+        return planner.plan_request(
+            body,
+            root=self.root,
+            limits=limits,
+            gripper=gripper,
+            current_pose=cur_pose,
+            current_joints=cur_joints,
+            objects=objects,
+            obstacles=obstacles,
+            table_z_mm=table_z,
+            vault=self.vault,
+        )
+
+    def twin_execute(self, body: dict) -> dict:
+        _confirmed(body)
+        token = str(body.get("token") or "").strip()
+        return self.twin_runner.start(token, body)
+
+    def twin_resume(self, body: dict) -> dict:
+        _confirmed(body)
+        token = str(body.get("token") or "").strip()
+        override_tok = body.get("override_plan_token")
+        return self.twin_runner.resume(token, str(override_tok) if override_tok is not None else None)
+
+    def twin_stop(self, _body: dict) -> dict:
+        return self.twin_runner.request_stop()
+
+    def twin_macros(self, body: dict) -> dict:
+        action = str(body.get("action") or "").strip().lower()
+        try:
+            if action == "save":
+                macro = body.get("macro")
+                if not isinstance(macro, dict):
+                    macro = {k: v for k, v in body.items() if k != "action"}
+                items = self.macros.save(macro)
+            elif action == "delete":
+                macro_id = str(body.get("id") or "").strip()
+                if not macro_id:
+                    raise Reply("삭제할 매크로 ID가 필요합니다.", 400)
+                items = self.macros.delete(macro_id)
+            else:
+                raise Reply(f"지원하지 않는 매크로 작업입니다: {action}", 400)
+        except ValueError as exc:
+            raise Reply(str(exc), 400) from None
+        return {"ok": True, "macros": items}
+
+    def twin_sim_reset(self, _body: dict) -> dict:
+        if self.real:
+            raise Reply("실제 장비 모드에서는 시뮬레이션을 초기화할 수 없습니다.", 400)
+        if self.twin_runner.is_active():
+            raise Reply(BUSY, 409)
+        snap = self.sim.reset()
+        with self.twin_state_lock:
+            self._auto_obstacles = [dict(o) for o in snap["auto_obstacles"]]
+            self._twin_objects_cache = [dict(o) for o in snap["objects"]]
+            self._table_z_mm = float(snap["table_z_mm"])
+            self._arm_in_view_warning = False
+            self._has_scanned = False
+        self.vault.invalidate_all()
+        self.twin_runner.reset_idle()
+        return {
+            "ok": True,
+            "objects": [dict(o) for o in snap["objects"]],
+            "obstacles": self._combined_obstacles(),
+            "table_z_mm": float(snap["table_z_mm"]),
+            "current_joints": list(snap["current_joints"]),
+            "current_pose": list(snap["current_pose"]),
         }
 
     def _target_box(self, objects: list[dict], target: dict | None, k: dict, t: np.ndarray, mask: np.ndarray | None) -> dict | None:
@@ -600,14 +1804,32 @@ class App:
 
 
 GET_ROUTES = {
-    "/api/state": App.state, "/api/link": App.link, "/api/readiness": App.check, "/api/places": App.places,
-    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot,
+    "/api/state": App.state,
+    "/api/link": App.link,
+    "/api/readiness": App.check,
+    "/api/places": App.places,
+    "/api/twin": App.twin,
+    "/api/twin/robot": App.twin_robot,
+    "/api/twin/run_status": App.twin_run_status,
+    "/api/manager/summary": App.manager_summary,
 }
 POST_ROUTES = {
-    "/api/camera/check": App.check_camera, "/api/prepare": App.prepare,
-    "/api/execute": App.execute, "/api/home/go": App.go_home,
-    "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot,
+    "/api/camera/check": App.check_camera,
+    "/api/prepare": App.prepare,
+    "/api/execute": App.execute,
+    "/api/home/go": App.go_home,
+    "/api/slots/reset": App.reset_slots,
+    "/api/test/robot": App.test_robot,
+    "/api/twin/scan": App.twin_scan,
+    "/api/twin/obstacles": App.twin_obstacles,
+    "/api/twin/plan": App.twin_plan,
+    "/api/twin/execute": App.twin_execute,
+    "/api/twin/resume": App.twin_resume,
+    "/api/twin/stop": App.twin_stop,
+    "/api/twin/macros": App.twin_macros,
+    "/api/twin/sim/reset": App.twin_sim_reset,
 }
+UNLOCKED_POST_ROUTES = frozenset({"/api/twin/stop", "/api/twin/resume", "/api/twin/plan"})
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -712,7 +1934,8 @@ class Handler(SimpleHTTPRequestHandler):
         if not (self._local_host() and self._same_origin() and json_type):
             self._send(403, {"ok": False, "reason": "이 앱 화면에서 보낸 요청만 받습니다."})
             return
-        func = POST_ROUTES.get(urlparse(self.path).path)
+        path = urlparse(self.path).path
+        func = POST_ROUTES.get(path)
         if func is None:
             self._send(404, {"ok": False, "reason": "없는 주소입니다."})
             return
@@ -720,12 +1943,12 @@ class Handler(SimpleHTTPRequestHandler):
         if body is None:
             self._send(400, {"ok": False, "reason": "요청 내용이 JSON 객체가 아닙니다."})
             return
-        self._call(func, body, locked=True)
+        self._call(func, body, locked=(path not in UNLOCKED_POST_ROUTES))
 
 
-def make_server(app: App) -> ThreadingHTTPServer:
+def make_server(app: App, port: int = PORT) -> ThreadingHTTPServer:
     handler = type("BoundHandler", (Handler,), {"app": app})
-    server = ThreadingHTTPServer((HOST, PORT), handler)
+    server = ThreadingHTTPServer((HOST, port), handler)
     server.daemon_threads = False  # 종료 때 요청이 끝난 다음 카메라와 저장 작업을 정리한다.
     return server
 
@@ -733,13 +1956,19 @@ def make_server(app: App) -> ThreadingHTTPServer:
 def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    if sys.argv[1:] != ["real"]:
-        raise SystemExit("python 9_app.py real로 실행하세요. 실제 로봇에 연결하는 앱입니다.")
-    app = App(ROOT)
-    server = make_server(app)
+    parser = argparse.ArgumentParser(description="D9 시연 앱 / 디지털 트윈")
+    parser.add_argument("mode", choices=("real", "sim"), help="실행 모드 (real 또는 sim)")
+    parser.add_argument("--port", type=int, default=PORT, help="서버 포트 (기본 8765)")
+    parser.add_argument("--no-browser", action="store_true", help="브라우저를 자동으로 열지 않음")
+    args = parser.parse_args()
+    real = args.mode == "real"
+    app = App(ROOT, real=real)
+    server = make_server(app, port=args.port)
     url = f"http://{HOST}:{server.server_address[1]}/"
-    print(f"D9 시연 앱 — 실제 장비 모드: {url}  (끝내려면 이 창에서 Ctrl+C)")
-    webbrowser.open(url)
+    label = "실제 장비" if real else "시뮬레이션"
+    print(f"D9 시연 앱 — {label} 모드: {url}  (끝내려면 이 창에서 Ctrl+C)")
+    if not args.no_browser:
+        webbrowser.open(url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
