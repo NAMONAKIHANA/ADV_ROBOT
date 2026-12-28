@@ -7,6 +7,8 @@ const STATUS_ICON = { ok: "i-ok", fail: "i-fail", warn: "i-warn", info: "i-wait"
 const STAGE_NAMES = ["촬영", "검출", "좌표변환", "경로", "동작"];
 
 const state = { real: false, busy: false, plan: null, readyFailed: 0 };
+const LINK_MS = 2000;
+const GRIPPER_TEXT = { open: "열림", closed: "닫힘", moving: "움직이는 중", off: "신호 없음" };
 const SVG_NS = "http://www.w3.org/2000/svg";
 const CLASS_COLORS = ["#0f6c80", "#7a4fb3", "#9a5b00", "#2f7d32"];
 
@@ -116,6 +118,22 @@ async function loadState() {
   mode.textContent = data.real ? "실제 장비 모드 · 실제 로봇이 움직입니다" : "연습 모드 · 로봇은 움직이지 않습니다";
   mode.classList.toggle("real", data.real);
   $("#moved").textContent = data.moved;
+}
+
+function showLink(selector, name, on, status) {
+  const text = `${name} ${status}`;
+  const label = $(`${selector} .link-text`);
+  $(selector).classList.toggle("on", Boolean(on));
+  if (label.textContent !== text) label.textContent = text;
+}
+
+async function watchLink() {
+  const data = await api("/api/link");
+  const word = (on) => (!data.ok ? "확인 안 됨" : on ? "연결됨" : "연결 안 됨");
+  showLink("#link-robot", "로봇", data.robot, word(data.robot));
+  showLink("#link-camera", "카메라", data.camera, word(data.camera));
+  showLink("#link-gripper", "그리퍼", ["open", "closed", "moving"].includes(data.gripper), GRIPPER_TEXT[data.gripper] || "확인 안 됨");
+  setTimeout(watchLink, LINK_MS);
 }
 
 function checkItem(item) {
@@ -416,4 +434,5 @@ function wire() {
 }
 
 wire();
+watchLink();
 loadState().then(loadReadiness).then(loadPlaces);

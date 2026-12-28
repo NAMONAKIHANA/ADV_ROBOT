@@ -48,6 +48,11 @@
         </ol>
 
         <div class="run-controls">
+          <div class="links" role="status">
+            <p id="link-robot" class="link"><span class="led" aria-hidden="true"></span><span class="link-text">로봇 확인 중</span></p>
+            <p id="link-camera" class="link"><span class="led" aria-hidden="true"></span><span class="link-text">카메라 확인 중</span></p>
+            <p id="link-gripper" class="link"><span class="led" aria-hidden="true"></span><span class="link-text">그리퍼 확인 중</span></p>
+          </div>
           <button type="button" id="prepare" class="btn btn-primary">촬영</button>
           <p class="hint">검출, 좌표, 경로 만들기까지 이어서 합니다. 로봇은 움직이지 않습니다.</p>
           <p class="moved">옮긴 물체 <strong id="moved">0</strong>개</p>

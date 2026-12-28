@@ -12,6 +12,8 @@ import csv
 import importlib.util
 import json
 import math
+import socket
+import subprocess
 import sys
 import threading
 import time
@@ -36,6 +38,8 @@ ROOT = HERE.parent  # code/
 APP_DIR = HERE / "app"
 HOST = "127.0.0.1"
 PORT = 8765
+CAMERA_IP = "192.168.23.203"
+GRIPPER_QUIET_S = 5.0
 BODY_MAX = 64 * 1024
 BUSY = "실행 중입니다. 지금 실행이 끝난 뒤 다시 누르세요."
 NOT_CONFIRMED = "확인이 빠졌습니다. 비상정지 버튼 옆에 사람이 있는지 확인하고 다시 누르세요. 로봇은 움직이지 않았습니다."
@@ -109,6 +113,19 @@ def _read_json(path: Path) -> dict | None:
         return None
 
 
+def _status_reader(robot_io, ip: str):
+    class StatusReader(robot_io.RealRobot):
+        def _connect_bridge(self, ip: str) -> None:
+            raise robot_io.SafetyError("상태 포트가 닫혀 있습니다.")
+
+    return StatusReader(ip, False)
+
+
+def _answers(ips: list[str]) -> list[bool]:
+    pings = [subprocess.Popen(["ping", "-n", "1", "-w", "800", ip], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) for ip in ips]
+    return [b"TTL=" in p.communicate()[0] for p in pings]
+
+
 def _confirmed(body: dict) -> None:
     if body.get("estop_ok") is not True or body.get("confirm") is not True:
         raise Reply(NOT_CONFIRMED)
@@ -128,6 +145,9 @@ class App:
         self.demo_runs = 0
         self.stage_s: dict[str, float] = {}
         self.prepare_s = 0.0
+        self.watch = None
+        self.watch_lock = threading.Lock()
+        self.gripper_seen: float | None = None
 
     # ---------- 경로·파일 ----------
 
@@ -148,6 +168,38 @@ class App:
         return {
             "ok": True, "real": True, "busy": self.lock.locked(), "moved": self.moved,
         }
+
+    def link(self, _body: dict) -> dict:
+        robot_io, limits = self._robot()
+        robot, camera = _answers([limits.ip, CAMERA_IP])
+        with self.watch_lock:
+            gripper = self._gripper_state(self._gripper_inputs(robot_io, limits.ip, robot))
+        return {"ok": True, "robot": robot, "camera": camera, "gripper": gripper}
+
+    def _gripper_inputs(self, robot_io, ip: str, robot_up: bool) -> list[int] | None:
+        try:
+            if robot_up and self.watch is None:
+                socket.create_connection((ip, robot_io.STATUS_PORT), timeout=1).close()
+                self.watch = _status_reader(robot_io, ip)
+            if robot_up:
+                return self.watch.status("monitor/io/digital")["input"][:3]
+        except (OSError, robot_io.SafetyError):
+            pass
+        if self.watch is not None:
+            self.watch.close()
+            self.watch = None
+        return None
+
+    def _gripper_state(self, inputs: list[int] | None) -> str:
+        if inputs is None:
+            self.gripper_seen = None
+            return "unknown"
+        if any(inputs):
+            self.gripper_seen = time.monotonic()
+            return "open" if inputs[0] else "closed"
+        if self.gripper_seen is not None and time.monotonic() - self.gripper_seen < GRIPPER_QUIET_S:
+            return "moving"
+        return "off"
 
     def check(self, _body: dict) -> dict:
         items = readiness.run_all(self.root, True)
@@ -369,7 +421,7 @@ class App:
 
 
 GET_ROUTES = {
-    "/api/state": App.state, "/api/readiness": App.check, "/api/places": App.places,
+    "/api/state": App.state, "/api/link": App.link, "/api/readiness": App.check, "/api/places": App.places,
     "/api/twin": App.twin, "/api/twin/robot": App.twin_robot,
 }
 POST_ROUTES = {
@@ -401,8 +453,11 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except ConnectionError:
+            self.close_connection = True
 
     def _local_host(self) -> bool:
         port = self.server.server_address[1]
