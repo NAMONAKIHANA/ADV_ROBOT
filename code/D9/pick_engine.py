@@ -484,7 +484,7 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run) 
                 run.do_changing = False
                 run.do_on = after
                 run.on_n, run.off_n = (n, run.off_n) if after else (run.on_n, n)
-                if after or not real or not robot.sees_safety():
+                if not real or not robot.sees_safety():
                     time.sleep(gripper_io.GRIP_WAIT_S)
                     run.wait_ok = gripper.settled(gripper_io.GRIP_WAIT_S) and run.wait_ok
         run.where = "홈 포즈로 돌아오는 중"
