@@ -411,7 +411,7 @@ class App:
                 timings["execute_to_home"] = engine_began - began + timings["engine_request_to_home"]
                 out["execute_s"] = round(timings["execute_to_home"] / 1e9, 2)
                 out["prepare_s"] = round(self.prepare_s, 2)
-            out["total_s"] = round(self.prepare_s + timings.get("execute_to_home", 0) / 1e9, 1) if out["completed"] else ""
+            out["total_s"] = round(self.prepare_s + out.get("motion_s", 0.0), 1) if out["completed"] else ""
             self._record_timing(self.cycle_id, "execute", timings, ok=out["completed"], reason=out["reason"])
             try:
                 self._log_demo(out)
@@ -725,9 +725,7 @@ class Handler(SimpleHTTPRequestHandler):
 
 def make_server(app: App) -> ThreadingHTTPServer:
     handler = type("BoundHandler", (Handler,), {"app": app})
-    server = ThreadingHTTPServer((HOST, PORT), handler)
-    server.daemon_threads = False  # 종료 때 요청이 끝난 다음 카메라와 저장 작업을 정리한다.
-    return server
+    return ThreadingHTTPServer((HOST, PORT), handler)
 
 
 def main() -> None:
