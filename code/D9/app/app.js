@@ -705,7 +705,14 @@ function wire() {
   window.addEventListener("twin-changed", loadTwinMeta);
   const bar = $("#app-bar");
   if (bar && typeof ResizeObserver !== "undefined") {
-    new ResizeObserver(syncBarHeight).observe(bar);
+    let barResizeRaf = 0;
+    new ResizeObserver(() => {
+      if (barResizeRaf) return;
+      barResizeRaf = requestAnimationFrame(() => {
+        barResizeRaf = 0;
+        syncBarHeight();
+      });
+    }).observe(bar);
   }
   window.addEventListener("resize", syncBarHeight);
 }

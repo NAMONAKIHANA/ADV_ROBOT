@@ -117,14 +117,17 @@ function stepLabel(step, index) {
   return `${step.action || "작업"}`;
 }
 
-function applyViaPointsToRequest(req, viaPoints, forceOverride = false) {
+function applyViaPointsToRequest(req, viaPoints, forceOverride = false, editStepIndex = null) {
   if (!req) return null;
   const copy = deepClone(req);
   const vias = viaPoints.map(normalizeViaPoint);
   if (copy.action === "macro" && Array.isArray(copy.steps) && copy.steps.length > 0) {
-    if (forceOverride || vias.length > 0 || typeof copy._editStepIndex === "number") {
-      const targetIdx = typeof copy._editStepIndex === "number" && copy.steps[copy._editStepIndex]
-        ? copy._editStepIndex
+    const explicitIdx = typeof editStepIndex === "number"
+      ? editStepIndex
+      : (typeof copy._editStepIndex === "number" ? copy._editStepIndex : null);
+    if (forceOverride || vias.length > 0 || explicitIdx !== null) {
+      const targetIdx = explicitIdx !== null && copy.steps[explicitIdx]
+        ? explicitIdx
         : 0;
       copy.steps[targetIdx].via_points = vias;
     }
@@ -201,6 +204,7 @@ export function initOperatorUI(twinScene) {
     real: document.body.classList.contains("real"),
     toolMode: "pick_place",
     editingFromDetour: false,
+    editingStepIndex: null,
     detourSeededVia: false,
     autoSelectedForLoop: false,
     gripperAction: "keep",
@@ -223,6 +227,7 @@ export function initOperatorUI(twinScene) {
     runContinuous: false,
     pausedConfirmToken: null,
     pausedNextObject: null,
+    pausedPlace: null,
     pausedReason: "",
     overridePlanToken: null,
     lastRenderedPendingToken: null,
@@ -344,6 +349,7 @@ export function initOperatorUI(twinScene) {
   function clearViaPointsState() {
     ui.viaPoints = [];
     ui.editingFromDetour = false;
+    ui.editingStepIndex = null;
     ui.detourSeededVia = false;
     twinScene.setViaPoints([]);
     updateViaBar();
@@ -450,7 +456,8 @@ export function initOperatorUI(twinScene) {
     if (dom.addMacroBtn) dom.addMacroBtn.disabled = !canAddStep;
 
     const estopOk = Boolean(dom.estop?.checked);
-    const hasRunnableToken = Boolean(ui.pausedConfirmToken || (ui.draftPlan?.ok && ui.draftPlan?.token));
+    const pausedEditFailed = Boolean(ui.pausedConfirmToken && ui.draftPlan && ui.draftPlan.ok === false);
+    const hasRunnableToken = Boolean((ui.pausedConfirmToken && !pausedEditFailed) || (ui.draftPlan?.ok && ui.draftPlan?.token));
     const canGo = hasRunnableToken && estopOk && ui.runState !== "running" && !ui.requestBusy;
     if (dom.goBtn) {
       dom.goBtn.disabled = !canGo;
@@ -530,7 +537,7 @@ export function initOperatorUI(twinScene) {
     const seq = ++ui.planSeq;
     const payload = opts.preserveVia
       ? deepClone(req)
-      : applyViaPointsToRequest(req, ui.viaPoints, Boolean(opts.forceViaOverride));
+      : applyViaPointsToRequest(req, ui.viaPoints, Boolean(opts.forceViaOverride), ui.editingStepIndex);
     if (!opts.keepActiveTask) ui.activeTask = deepClone(payload);
 
     setStatusPill("", "경로 계산 중…");
@@ -578,12 +585,12 @@ export function initOperatorUI(twinScene) {
   }
 
   function buildPausedEditRequest() {
-    if (ui.pausedNextObject && ui.autoDest) {
+    if (ui.pausedNextObject && (ui.pausedPlace || ui.autoDest)) {
       return {
         action: "pick_place",
         object_id: String(ui.pausedNextObject.id),
         object: ui.pausedNextObject,
-        place: deepClone(ui.autoDest),
+        place: deepClone(ui.pausedPlace || ui.autoDest),
         via_points: ui.viaPoints.map(normalizeViaPoint),
       };
     }
@@ -598,10 +605,16 @@ export function initOperatorUI(twinScene) {
     }
     if (ui.lastExecutedReq) {
       const copy = deepClone(ui.lastExecutedReq);
-      const stepResults = ui.draftPlan?.step_results || [];
-      const detourStep = stepResults.find((s) => s.status === "detour_proposed");
-      if (copy.action === "macro" && detourStep && typeof detourStep.step_index === "number") {
-        copy._editStepIndex = detourStep.step_index;
+      if (copy.action === "macro") {
+        if (typeof ui.editingStepIndex === "number") {
+          copy._editStepIndex = ui.editingStepIndex;
+        } else {
+          const stepResults = ui.draftPlan?.step_results || [];
+          const detourStep = stepResults.find((s) => s && (s.status === "detour_proposed" || s.status === "blocked"));
+          if (detourStep && typeof detourStep.step_index === "number") {
+            copy._editStepIndex = detourStep.step_index;
+          }
+        }
       }
       return copy;
     }
@@ -663,6 +676,7 @@ export function initOperatorUI(twinScene) {
         }
         ui.pausedConfirmToken = null;
         ui.pausedNextObject = null;
+        ui.pausedPlace = null;
         ui.pausedReason = "";
         ui.overridePlanToken = null;
         ui.lastRenderedPendingToken = null;
@@ -670,6 +684,7 @@ export function initOperatorUI(twinScene) {
         updateCollisionCard(null);
         twinScene.clearDraftPlan();
         ui.runState = "running";
+        twinScene.setRunningState(true);
         if (dom.movingBanner) dom.movingBanner.hidden = !isRealMode();
         startPolling();
       } else {
@@ -702,6 +717,7 @@ export function initOperatorUI(twinScene) {
         updateCollisionCard(null);
         twinScene.clearDraftPlan();
         ui.runState = "running";
+        twinScene.setRunningState(true);
         if (dom.movingBanner) dom.movingBanner.hidden = !isRealMode();
         setStatusPill("ok", "실행 중");
         startPolling();
@@ -714,6 +730,10 @@ export function initOperatorUI(twinScene) {
 
   function handleEditDetour() {
     if (!ui.draftPlan && !ui.pausedConfirmToken) return;
+    const stepResults = Array.isArray(ui.draftPlan?.step_results) ? ui.draftPlan.step_results : [];
+    const problemStep = stepResults.find((s) => s && (s.status === "detour_proposed" || s.status === "blocked"))
+      || stepResults.find((s) => s && s.ok === false);
+    ui.editingStepIndex = typeof problemStep?.step_index === "number" ? problemStep.step_index : 0;
     const seeded = extractEditableViaPoints(ui.draftPlan);
     ui.viaPoints = seeded;
     ui.editingFromDetour = true;
@@ -748,13 +768,20 @@ export function initOperatorUI(twinScene) {
   }
 
   // ---- 장애물 CRUD ----
+  function revertObstacleScene() {
+    twinScene.applyScenePatch({ obstacles: ui.obstacles });
+    renderObstacleList();
+  }
+
   async function commitObstacle(obs) {
     if (ui.runState === "running") {
+      revertObstacleScene();
       twinScene.showNotice("warn", "로봇이 이동 중에는 장애물을 변경할 수 없습니다.");
       return;
     }
     const res = await apiCall("/api/twin/obstacles", { action: "upsert", obstacle: obs });
     if (!res?.ok) {
+      revertObstacleScene();
       twinScene.showNotice("fail", res?.reason || "장애물을 저장하지 못했습니다.");
       return;
     }
@@ -770,9 +797,13 @@ export function initOperatorUI(twinScene) {
   }
 
   async function toggleObstacle(obsId, enabled) {
-    if (ui.runState === "running") return;
+    if (ui.runState === "running") {
+      revertObstacleScene();
+      return;
+    }
     const res = await apiCall("/api/twin/obstacles", { action: "toggle", id: obsId, enabled });
     if (!res?.ok) {
+      revertObstacleScene();
       twinScene.showNotice("fail", res?.reason || "장애물 상태를 바꾸지 못했습니다.");
       return;
     }
@@ -783,9 +814,13 @@ export function initOperatorUI(twinScene) {
   }
 
   async function deleteObstacle(obsId) {
-    if (ui.runState === "running") return;
+    if (ui.runState === "running") {
+      revertObstacleScene();
+      return;
+    }
     const res = await apiCall("/api/twin/obstacles", { action: "delete", id: obsId });
     if (!res?.ok) {
+      revertObstacleScene();
       twinScene.showNotice("fail", res?.reason || "장애물을 삭제하지 못했습니다.");
       return;
     }
@@ -800,11 +835,15 @@ export function initOperatorUI(twinScene) {
   }
 
   async function clearManualObstacles() {
-    if (ui.runState === "running") return;
+    if (ui.runState === "running") {
+      revertObstacleScene();
+      return;
+    }
     const yes = await askConfirm("수동 장애물 삭제", "직접 추가한 수동 장애물을 모두 삭제하시겠습니까?", [], "예", "아니오");
     if (!yes) return;
     const res = await apiCall("/api/twin/obstacles", { action: "clear" });
     if (!res?.ok) {
+      revertObstacleScene();
       twinScene.showNotice("fail", res?.reason || "수동 장애물을 비우지 못했습니다.");
       return;
     }
@@ -1139,6 +1178,7 @@ export function initOperatorUI(twinScene) {
     if (!st || !st.ok) return;
     const prevState = ui.runState;
     ui.runState = st.state || "idle";
+    twinScene.setRunningState(ui.runState === "running");
 
     const progressText = formatProgressText(st);
     if (dom.runProgress) {
@@ -1167,6 +1207,7 @@ export function initOperatorUI(twinScene) {
         ui.lastRenderedPendingToken = pending.token;
         ui.pausedConfirmToken = pending.token;
         ui.pausedNextObject = pending.next_object || null;
+        ui.pausedPlace = pending.place || null;
         ui.pausedReason = pending.reason || st.message || "";
         ui.overridePlanToken = null;
         ui.draftPlan = pending.plan || null;
@@ -1188,6 +1229,7 @@ export function initOperatorUI(twinScene) {
     if (dom.movingBanner) dom.movingBanner.hidden = true;
     ui.pausedConfirmToken = null;
     ui.pausedNextObject = null;
+    ui.pausedPlace = null;
     ui.pausedReason = "";
     ui.overridePlanToken = null;
     ui.lastRenderedPendingToken = null;
@@ -1247,13 +1289,19 @@ export function initOperatorUI(twinScene) {
         return;
       }
       ui.obstacles = Array.isArray(res.obstacles) ? res.obstacles : ui.obstacles;
-      twinScene.applyScenePatch({
-        objects: res.objects,
-        obstacles: res.obstacles,
-        table_z_mm: res.table_z_mm,
-        arm_in_view_warning: res.arm_in_view_warning,
-        camera_setup: res.camera_setup,
-      });
+      const prevFrameId = twinScene.getData()?.frame_id || null;
+      const photoChanged = Boolean(res.photo) || (res.frame_id && res.frame_id !== prevFrameId);
+      if (photoChanged) {
+        await twinScene.reload();
+      } else {
+        twinScene.applyScenePatch({
+          objects: res.objects,
+          obstacles: res.obstacles,
+          table_z_mm: res.table_z_mm,
+          arm_in_view_warning: res.arm_in_view_warning,
+          camera_setup: res.camera_setup,
+        });
+      }
       ensureAutoSelectedForLoop();
       renderObstacleList();
       if (res.arm_in_view_warning) {

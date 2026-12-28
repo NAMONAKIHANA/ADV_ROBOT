@@ -70,9 +70,9 @@ class TestSimWorld(unittest.TestCase):
 
         by_id = {o["id"]: o for o in objects}
         self.assertEqual(set(by_id.keys()), {"sim_cyl_1", "sim_dice_1", "sim_cyl_2"})
-        self.assertEqual((by_id["sim_cyl_1"]["x_mm"], by_id["sim_cyl_1"]["y_mm"]), (110.0, -210.0))
-        self.assertEqual((by_id["sim_dice_1"]["x_mm"], by_id["sim_dice_1"]["y_mm"]), (120.0, -350.0))
-        self.assertEqual((by_id["sim_cyl_2"]["x_mm"], by_id["sim_cyl_2"]["y_mm"]), (190.0, -400.0))
+        self.assertEqual((by_id["sim_cyl_1"]["x_mm"], by_id["sim_cyl_1"]["y_mm"]), (100.0, -180.0))
+        self.assertEqual((by_id["sim_dice_1"]["x_mm"], by_id["sim_dice_1"]["y_mm"]), (90.0, -305.0))
+        self.assertEqual((by_id["sim_cyl_2"]["x_mm"], by_id["sim_cyl_2"]["y_mm"]), (100.0, -430.0))
 
         # Verify 1 auto obstacle inside workspace_mm
         auto_obs = snap["auto_obstacles"]
@@ -81,8 +81,8 @@ class TestSimWorld(unittest.TestCase):
         self.assertEqual(obs["id"], "obs_auto_1")
         self.assertEqual(obs["source"], "auto")
         self.assertEqual(obs["kind"], "box")
-        self.assertEqual((obs["x_mm"], obs["y_mm"]), (225.0, -280.0))
-        self.assertEqual((obs["width_x_mm"], obs["width_y_mm"], obs["height_mm"]), (80.0, 70.0, 110.0))
+        self.assertEqual((obs["x_mm"], obs["y_mm"]), (245.0, -290.0))
+        self.assertEqual((obs["width_x_mm"], obs["width_y_mm"], obs["height_mm"]), (60.0, 90.0, 110.0))
         self.assertTrue(obs["enabled"])
         self.assertGreaterEqual(obs["x_mm"], x_lo)
         self.assertLessEqual(obs["x_mm"], x_hi)
@@ -93,8 +93,8 @@ class TestSimWorld(unittest.TestCase):
         sim.apply_waypoint(
             {
                 "name": "집기(닫기)",
-                "x_mm": 110.0,
-                "y_mm": -210.0,
+                "x_mm": 100.0,
+                "y_mm": -180.0,
                 "z_mm": 23.0,
                 "rx_deg": 180.0,
                 "ry_deg": 0.0,
@@ -138,8 +138,8 @@ class TestSimWorld(unittest.TestCase):
         sim.apply_waypoint(
             {
                 "name": "집기(닫기)",
-                "x_mm": 110.0,
-                "y_mm": -210.0,
+                "x_mm": 100.0,
+                "y_mm": -180.0,
                 "z_mm": 23.0,
                 "rx_deg": 180.0,
                 "ry_deg": 0.0,
@@ -161,8 +161,8 @@ class TestSimWorld(unittest.TestCase):
         sim.apply_waypoint(
             {
                 "name": "놓기(열기)",
-                "x_mm": 225.0,
-                "y_mm": -280.0,
+                "x_mm": 245.0,
+                "y_mm": -290.0,
                 "z_mm": 133.0,
                 "rx_deg": 180.0,
                 "ry_deg": 0.0,
@@ -180,8 +180,8 @@ class TestSimWorld(unittest.TestCase):
         self.assertTrue(after_drop["gripper_open"])
         self.assertIsNone(after_drop["held_object_id"])
         cyl = next(o for o in after_drop["objects"] if o["id"] == "sim_cyl_1")
-        self.assertAlmostEqual(cyl["x_mm"], 225.0, places=2)
-        self.assertAlmostEqual(cyl["y_mm"], -280.0, places=2)
+        self.assertAlmostEqual(cyl["x_mm"], 245.0, places=2)
+        self.assertAlmostEqual(cyl["y_mm"], -290.0, places=2)
         self.assertAlmostEqual(cyl["z_top_mm"], 150.0, places=2)
 
     def test_respawn_for_fixed_loop(self) -> None:
@@ -191,12 +191,12 @@ class TestSimWorld(unittest.TestCase):
         sim = SimWorld(CODE_ROOT, limits)
         auto_obs = sim.snapshot()["auto_obstacles"]
 
-        # Move sim_cyl_1 from (110, -210) to table spot (330, -210)
+        # Move sim_cyl_1 from (100, -180) to table spot (330, -210)
         sim.apply_waypoint(
             {
                 "name": "집기(닫기)",
-                "x_mm": 110.0,
-                "y_mm": -210.0,
+                "x_mm": 100.0,
+                "y_mm": -180.0,
                 "z_mm": 23.0,
                 "rx_deg": 180.0,
                 "ry_deg": 0.0,
@@ -234,7 +234,7 @@ class TestSimWorld(unittest.TestCase):
             {
                 "action": "pick_place",
                 "object_id": "sim_cyl_1",
-                "pick_xy": [110.0, -210.0],
+                "pick_xy": [100.0, -180.0],
                 "place": {"x_mm": 330.0, "y_mm": -210.0},
             }
         ])
@@ -242,12 +242,12 @@ class TestSimWorld(unittest.TestCase):
         after_respawn = sim.snapshot()
         at_source = [
             o for o in after_respawn["objects"]
-            if abs(o["x_mm"] - 110.0) <= 30.0 and abs(o["y_mm"] - (-210.0)) <= 30.0
+            if abs(o["x_mm"] - 100.0) <= 30.0 and abs(o["y_mm"] - (-180.0)) <= 30.0
         ]
         self.assertEqual(len(at_source), 1)
         self.assertEqual(at_source[0]["id"], "sim_cyl_1")
-        self.assertAlmostEqual(at_source[0]["x_mm"], 110.0, places=2)
-        self.assertAlmostEqual(at_source[0]["y_mm"], -210.0, places=2)
+        self.assertAlmostEqual(at_source[0]["x_mm"], 100.0, places=2)
+        self.assertAlmostEqual(at_source[0]["y_mm"], -180.0, places=2)
         self.assertAlmostEqual(at_source[0]["z_top_mm"], 40.0, places=2)
 
         at_dest = [
@@ -294,7 +294,7 @@ class TestSimWorld(unittest.TestCase):
         }
 
         sim.apply_waypoint(
-            {"x_mm": 120.0, "y_mm": -350.0, "z_mm": 27.0, "gripper_action": "close"},
+            {"x_mm": 90.0, "y_mm": -305.0, "z_mm": 27.0, "gripper_action": "close"},
             list(limits.home_joints_deg or [0.0] * 6),
             all_obstacles=[obs_disabled, obs_rot],
         )
@@ -396,6 +396,53 @@ class TestTwinApiAndRunner(unittest.TestCase):
 
         return importlib.import_module("9_app")
 
+    def test_default_sim_scene_all_objects_pickable_with_detour(self) -> None:
+        import math
+        import numpy as np
+        import twin_planner as tp
+
+        d9 = self._import_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_temp_root(tmp)
+            app = d9.App(root, real=False)
+            try:
+                snap = app.sim.snapshot()
+                objs = snap["objects"]
+                obs = snap["auto_obstacles"][0]
+                (x_lo, x_hi), (y_lo, y_hi), _ = app.sim.limits.workspace_mm
+
+                # All 3 objects strictly inside workspace, >= 120 mm apart, >= 95 mm from obs_auto_1 faces
+                for i, a in enumerate(objs):
+                    self.assertGreaterEqual(a["x_mm"], x_lo)
+                    self.assertLessEqual(a["x_mm"], x_hi)
+                    self.assertGreaterEqual(a["y_mm"], y_lo)
+                    self.assertLessEqual(a["y_mm"], y_hi)
+                    d_obs = float(tp._obs_xy_distances(np.array([[a["x_mm"], a["y_mm"]]]), obs)[0])
+                    self.assertGreaterEqual(d_obs, 95.0, f"{a['id']} too close to obs_auto_1: {d_obs:.1f}")
+                    for b in objs[i + 1:]:
+                        d_pair = math.hypot(a["x_mm"] - b["x_mm"], a["y_mm"] - b["y_mm"])
+                        self.assertGreaterEqual(d_pair, 120.0, f"{a['id']} & {b['id']} too close: {d_pair:.1f}")
+
+                # All 3 default objects plan cleanly with obs_auto_1 enabled, and sim_cyl_1 detours across it
+                places = {
+                    "sim_cyl_1": {"x_mm": 360.0, "y_mm": -350.0, "z_surface_mm": 0.0},
+                    "sim_dice_1": {"x_mm": 360.0, "y_mm": -290.0, "z_surface_mm": 0.0},
+                    "sim_cyl_2": {"x_mm": 350.0, "y_mm": -200.0, "z_surface_mm": 0.0},
+                }
+                statuses = {}
+                for obj in objs:
+                    res = app.twin_plan({
+                        "action": "pick_place",
+                        "object_id": obj["id"],
+                        "place": places[obj["id"]],
+                    })
+                    self.assertTrue(res["ok"], f"{obj['id']} failed: {res.get('reason')}")
+                    self.assertIn(res["status"], ("clear", "detour_proposed"))
+                    statuses[obj["id"]] = res["status"]
+                self.assertEqual(statuses["sim_cyl_1"], "detour_proposed", statuses)
+            finally:
+                app.close()
+
     def test_twin_get_obstacles_plan_and_sim_execute(self) -> None:
         d9 = self._import_app()
         with tempfile.TemporaryDirectory() as tmp:
@@ -456,6 +503,8 @@ class TestTwinApiAndRunner(unittest.TestCase):
 
                 final_status = _wait_for_state(app, {"done", "error", "stopped"})
                 self.assertEqual(final_status["state"], "done", final_status.get("error"))
+                self.assertEqual(app.moved, 1)
+                self.assertEqual(app.manager_summary({})["demo_total"], 3)
 
                 after = app.twin({})
                 cyl = next(o for o in after["objects"] if o["id"] == "sim_cyl_1")
@@ -492,7 +541,7 @@ class TestTwinApiAndRunner(unittest.TestCase):
                     {
                         "action": "pick_place",
                         "object_id": "sim_cyl_1",
-                        "pick_xy": [110.0, -210.0],
+                        "pick_xy": [100.0, -180.0],
                         "place": {"x_mm": 350.0, "y_mm": -210.0, "z_surface_mm": 0.0},
                     },
                 ]
@@ -545,25 +594,13 @@ class TestTwinApiAndRunner(unittest.TestCase):
             srv_thread = None
             try:
                 app.twin_obstacles({"action": "toggle", "id": "obs_auto_1", "enabled": False})
-                # Space objects > 100 mm apart and simulate a drop chute clearing already-placed parts
+                # Space objects > 120 mm apart and do NOT delete placed parts (real auto-offset drop slots)
                 with app.sim._lock:
                     app.sim._objects = [
                         {**app.sim._objects[0], "x_mm": 100.0, "y_mm": -180.0},
-                        {**app.sim._objects[1], "x_mm": 100.0, "y_mm": -300.0},
-                        {**app.sim._objects[2], "x_mm": 100.0, "y_mm": -420.0},
+                        {**app.sim._objects[1], "x_mm": 100.0, "y_mm": -305.0},
+                        {**app.sim._objects[2], "x_mm": 100.0, "y_mm": -430.0},
                     ]
-                orig_apply = app.sim.apply_waypoint
-
-                def chute_apply(wp, joints_deg, *, all_obstacles=None):
-                    orig_apply(wp, joints_deg, all_obstacles=all_obstacles)
-                    if wp.get("gripper_action") == "open":
-                        with app.sim._lock:
-                            app.sim._objects = [
-                                o for o in app.sim._objects
-                                if not (abs(o["x_mm"] - 360.0) <= 50.0 and abs(o["y_mm"] - (-240.0)) <= 50.0)
-                            ]
-
-                app.sim.apply_waypoint = chute_apply
                 plan = app.twin_plan({
                     "action": "macro",
                     "loop_mode": "auto_remaining",
@@ -582,6 +619,9 @@ class TestTwinApiAndRunner(unittest.TestCase):
                 self.assertEqual(paused1["state"], "paused_for_confirm", paused1.get("error"))
                 tok1 = paused1["pending_confirm"]["token"]
                 self.assertTrue(tok1)
+                slot2 = paused1["pending_confirm"]["place"]
+                self.assertIsNotNone(slot2)
+                self.assertNotEqual((slot2["x_mm"], slot2["y_mm"]), (360.0, -240.0))
 
                 # Missing confirm must be rejected
                 with self.assertRaises(d9.Reply):
@@ -592,7 +632,7 @@ class TestTwinApiAndRunner(unittest.TestCase):
                 replan = app.twin_plan({
                     "action": "pick_place",
                     "object_id": paused1["pending_confirm"]["next_object"]["id"],
-                    "place": {"x_mm": 360.0, "y_mm": -240.0, "z_surface_mm": 0.0},
+                    "place": slot2,
                     "via_points": [{"x_mm": 230.0, "y_mm": -300.0, "z_mm": 180.0}],
                 })
                 self.assertTrue(replan["ok"], replan.get("reason"))
@@ -610,6 +650,10 @@ class TestTwinApiAndRunner(unittest.TestCase):
                 self.assertEqual(paused2["state"], "paused_for_confirm", paused2.get("error"))
                 tok2 = paused2["pending_confirm"]["token"]
                 self.assertNotEqual(tok1, tok2)
+                slot3 = paused2["pending_confirm"]["place"]
+                self.assertIsNotNone(slot3)
+                self.assertNotEqual((slot3["x_mm"], slot3["y_mm"]), (slot2["x_mm"], slot2["y_mm"]))
+                self.assertEqual(len(app.sim.snapshot()["objects"]), 3)
 
                 # HTTP round-trip check for unlocked /api/twin/run_status and /api/twin/stop
                 server = d9.make_server(app, port=0)
@@ -636,6 +680,41 @@ class TestTwinApiAndRunner(unittest.TestCase):
 
                 stopped = _wait_for_state(app, {"stopped", "error", "done"})
                 self.assertEqual(stopped["state"], "stopped")
+
+                # Verify full 3-object auto_remaining completes cleanly without deleting placed parts
+                app.twin_sim_reset({})
+                app.twin_obstacles({"action": "toggle", "id": "obs_auto_1", "enabled": False})
+                with app.sim._lock:
+                    app.sim._objects = [
+                        {**app.sim._objects[0], "x_mm": 100.0, "y_mm": -180.0},
+                        {**app.sim._objects[1], "x_mm": 100.0, "y_mm": -305.0},
+                        {**app.sim._objects[2], "x_mm": 100.0, "y_mm": -430.0},
+                    ]
+                full_plan = app.twin_plan({
+                    "action": "macro",
+                    "loop_mode": "auto_remaining",
+                    "place": {"x_mm": 360.0, "y_mm": -240.0, "z_surface_mm": 0.0},
+                })
+                self.assertTrue(full_plan["ok"], full_plan.get("reason"))
+                moved_before = app.moved
+                app.twin_execute({
+                    "token": full_plan["token"],
+                    "confirm": True,
+                    "estop_ok": True,
+                    "loop_mode": "auto_remaining",
+                    "sim_auto_continue": True,
+                })
+                finished = _wait_for_state(app, {"done", "error", "stopped"}, timeout_s=20.0)
+                self.assertEqual(finished["state"], "done", finished.get("error"))
+                self.assertEqual(app.moved - moved_before, 3)
+                final_objs = app.sim.snapshot()["objects"]
+                self.assertEqual(len(final_objs), 3)
+                for obj in final_objs:
+                    self.assertGreater(obj["x_mm"], 200.0)
+                import math
+                for i, a in enumerate(final_objs):
+                    for b in final_objs[i + 1:]:
+                        self.assertGreaterEqual(math.hypot(a["x_mm"] - b["x_mm"], a["y_mm"] - b["y_mm"]), 98.0)
             finally:
                 if server is not None:
                     server.shutdown()
@@ -735,9 +814,14 @@ class TestTwinApiAndRunner(unittest.TestCase):
             )
 
             fake_cam = SimpleNamespace(close=lambda: None, check=lambda reconnect=True: True, capture=lambda *a, **k: None)
-            fake_mod = SimpleNamespace(FIND_BY_HEIGHT=False, CameraSession=lambda: fake_cam)
+            fake_mod = SimpleNamespace(
+                FIND_BY_HEIGHT=False,
+                CameraSession=lambda: fake_cam,
+                STAGES=("촬영", "검출", "좌표변환", "모션+DO"),
+            )
             with (
                 patch.object(d9, "_load", return_value=fake_mod),
+                patch.object(d9.App, "_failed_checks", return_value=""),
                 patch.object(d9.pick_engine, "load_robot_io", return_value=fake_rio),
                 patch.object(d9.pick_engine, "connect_gripper", return_value=fake_gripper),
                 patch.object(d9.pick_engine, "gripper_wait_s", return_value=0.0),
@@ -871,6 +955,12 @@ class TestTwinApiAndRunner(unittest.TestCase):
                 self.assertEqual(app_sim.check_camera({})["state"], "connected")
                 self.assertTrue(app_sim.test_robot({})["ok"])
 
+                # sim mode reset_slots must reject with 400 and never create slots.json
+                with self.assertRaises(d9.Reply) as slots_ctx:
+                    app_sim.reset_slots({})
+                self.assertEqual(slots_ctx.exception.status, 400)
+                self.assertFalse((root / "D9" / "captures" / "slots.json").exists())
+
                 # macros save/delete and sim reset
                 saved = app_sim.twin_macros({"action": "save", "macro": {"id": "m1", "name": "테스트", "steps": []}})
                 self.assertTrue(saved["ok"])
@@ -893,11 +983,21 @@ class TestTwinApiAndRunner(unittest.TestCase):
                 read_now=lambda real, lim: (state["pose"], state["joints"]),
             )
             fake_cam = SimpleNamespace(close=lambda: None, check=lambda reconnect=True: True)
-            fake_mod = SimpleNamespace(FIND_BY_HEIGHT=False, CameraSession=lambda: fake_cam)
+            fake_mod = SimpleNamespace(
+                FIND_BY_HEIGHT=False,
+                CameraSession=lambda: fake_cam,
+                STAGES=("촬영", "검출", "좌표변환", "모션+DO"),
+            )
+            import numpy as np
+            fake_color = np.full((60, 80, 3), 120, dtype=np.uint8)
             with (
                 patch.object(d9, "_load", return_value=fake_mod),
                 patch.object(d9.pick_engine, "load_robot_io", return_value=fake_rio),
-                patch.object(twin_obstacles, "scan_real_scene", return_value={"objects": [], "auto_obstacles": [], "table_z_mm": 0.0}),
+                patch.object(
+                    twin_obstacles,
+                    "scan_real_scene",
+                    return_value={"objects": [], "auto_obstacles": [], "table_z_mm": 0.0, "color": fake_color},
+                ),
             ):
                 app_real = d9.App(root, real=True)
                 try:
@@ -914,6 +1014,10 @@ class TestTwinApiAndRunner(unittest.TestCase):
                     self.assertTrue(zero_scan["ok"])
                     self.assertEqual(zero_scan["objects"], [])
                     self.assertEqual(zero_scan["camera_setup"], "eye_in_hand")
+                    self.assertEqual(zero_scan["photo"], "scene")
+                    self.assertTrue(zero_scan["frame_id"])
+                    png_bytes = app_real.image_bytes("scene", zero_scan["frame_id"])
+                    self.assertTrue(png_bytes and png_bytes.startswith(b"\x89PNG"))
                 finally:
                     app_real.close()
 
@@ -1001,6 +1105,11 @@ class TestTwinApiAndRunner(unittest.TestCase):
                     stop_resp = json.loads(r.read().decode("utf-8"))
                 self.assertTrue(stop_resp["ok"])
                 self.assertLess(time.monotonic() - t1, 0.5)
+
+                # twin_plan must reject with 409 BUSY while app.lock is held (even in sim mode)
+                with self.assertRaises(d9.Reply) as plan_busy:
+                    app.twin_plan({"action": "pick_place", "object_id": "sim_cyl_1", "place": {"x_mm": 350.0, "y_mm": -210.0}})
+                self.assertEqual(plan_busy.exception.status, 409)
 
                 stopped = _wait_for_state(app, {"stopped", "done", "error"})
                 self.assertEqual(stopped["state"], "stopped")
@@ -1099,9 +1208,14 @@ class TestTwinApiAndRunner(unittest.TestCase):
                 move_home=lambda r, l: None,
             )
             fake_cam = SimpleNamespace(close=lambda: None, check=lambda reconnect=True: True)
-            fake_mod = SimpleNamespace(FIND_BY_HEIGHT=False, CameraSession=lambda: fake_cam)
+            fake_mod = SimpleNamespace(
+                FIND_BY_HEIGHT=False,
+                CameraSession=lambda: fake_cam,
+                STAGES=("촬영", "검출", "좌표변환", "모션+DO"),
+            )
             with (
                 patch.object(d9, "_load", return_value=fake_mod),
+                patch.object(d9.App, "_failed_checks", return_value=""),
                 patch.object(d9.pick_engine, "load_robot_io", return_value=fake_rio),
                 patch.object(d9.pick_engine, "connect_gripper", return_value=fake_gripper),
                 patch.object(d9.pick_engine, "gripper_wait_s", return_value=0.0),
@@ -1251,6 +1365,7 @@ class TestTwinApiAndRunner(unittest.TestCase):
                     "size_mm": 40.0, "yaw_deg": 0.0, "round": True, "target": False,
                 }
                 move_home_calls = {"n": 0}
+                move_to_calls = []
                 fake_robot = SimpleNamespace(
                     _pose=limits.home_pose,
                     _joints=limits.home_joints_deg,
@@ -1263,6 +1378,7 @@ class TestTwinApiAndRunner(unittest.TestCase):
                 fake_gripper = SimpleNamespace(grip=lambda: None, release=lambda: None, disconnect=lambda: None)
 
                 def spy_move_to(robot, lim, pose, speed, xy_free=False):
+                    move_to_calls.append(pose)
                     fake_robot._pose = robot_io.to_flange(lim, pose)
                     rv = __import__("twin_planner")._load_deps(CODE_ROOT)[0]
                     dh = rv.load_dh()
@@ -1289,9 +1405,14 @@ class TestTwinApiAndRunner(unittest.TestCase):
                     move_home=spy_move_home,
                 )
                 fake_cam = SimpleNamespace(close=lambda: None, check=lambda reconnect=True: True)
-                fake_mod = SimpleNamespace(FIND_BY_HEIGHT=False, CameraSession=lambda: fake_cam)
+                fake_mod = SimpleNamespace(
+                FIND_BY_HEIGHT=False,
+                CameraSession=lambda: fake_cam,
+                STAGES=("촬영", "검출", "좌표변환", "모션+DO"),
+            )
                 with (
                     patch.object(d9, "_load", return_value=fake_mod),
+                    patch.object(d9.App, "_failed_checks", return_value=""),
                     patch.object(d9.pick_engine, "load_robot_io", return_value=fake_rio),
                     patch.object(d9.pick_engine, "connect_gripper", return_value=fake_gripper),
                     patch.object(d9.pick_engine, "gripper_wait_s", return_value=0.0),
@@ -1316,13 +1437,274 @@ class TestTwinApiAndRunner(unittest.TestCase):
                             "loop_mode": "fixed_sequence", "repeat_count": 2, "rescan_each_loop": True,
                         })
                         final = _wait_for_state(app_real, {"paused_for_confirm", "done", "error", "stopped"})
-                        self.assertGreaterEqual(move_home_calls["n"], 1)
                         self.assertNotEqual(final["state"], "error", final.get("error"))
-                        if final["state"] == "paused_for_confirm":
-                            app_real.twin_stop({})
-                            _wait_for_state(app_real, {"stopped", "error", "done"})
+                        # Returned home via collision-checked move_to waypoints (not blind move_home)
+                        self.assertEqual(final["state"], "done", final.get("error"))
+                        self.assertEqual(move_home_calls["n"], 0)
+                        home_visits = [p for p in move_to_calls if abs(p.z_mm - 320.0) <= 1.0]
+                        self.assertGreaterEqual(len(home_visits), 2)
                     finally:
                         app_real.close()
+
+    def test_real_held_abort_start_pose_preflight_and_home_obstacle_guard(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import robot_io
+        import twin_obstacles
+
+        d9 = self._import_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            root_real = _make_temp_root(tmp, camera_setup="eye_in_hand")
+            limits = robot_io.load_limits(root_real / "D6" / "robot.json")
+            obj_1 = {
+                "id": "obj_1", "no": 1, "class": "원통", "score": 1.0,
+                "x_mm": 110.0, "y_mm": -210.0, "z_top_mm": 40.0,
+                "height_mm": 40.0, "long_mm": 40.0, "short_mm": 40.0,
+                "size_mm": 40.0, "yaw_deg": 0.0, "round": True, "target": False,
+            }
+            events = []
+            move_calls = []
+            app_ref = {"app": None}
+            abort_after_grip = {"armed": False}
+            fake_robot = SimpleNamespace(
+                _pose=limits.home_pose,
+                _joints=limits.home_joints_deg,
+                tool_pose=lambda: fake_robot._pose,
+                joints_deg=lambda: fake_robot._joints,
+                close=lambda: None,
+                estop_released=lambda: True,
+                sees_safety=lambda: False,
+            )
+
+            def spy_grip():
+                events.append("grip")
+                if abort_after_grip["armed"]:
+                    app_ref["app"].twin_stop({})
+
+            fake_gripper = SimpleNamespace(
+                grip=spy_grip,
+                release=lambda: events.append("release"),
+                disconnect=lambda: None,
+            )
+
+            def spy_move_to(robot, lim, pose, speed, xy_free=False):
+                move_calls.append(pose)
+                fake_robot._pose = robot_io.to_flange(lim, pose)
+                rv = __import__("twin_planner")._load_deps(CODE_ROOT)[0]
+                dh = rv.load_dh()
+                to_flange, _ = d9.pick_engine._flange_from_tip(rv, dh, not lim.practice, lim)
+                solved = rv.solve(dh, fake_robot._joints, rv.pose_matrix(rv.pose6(pose)) @ to_flange)
+                if solved is not None:
+                    fake_robot._joints = tuple(float(v) for v in solved)
+
+            fake_rio = SimpleNamespace(
+                Pose=robot_io.Pose,
+                SafetyError=robot_io.SafetyError,
+                HOME_TOL_DEG=robot_io.HOME_TOL_DEG,
+                to_tip=robot_io.to_tip,
+                to_flange=robot_io.to_flange,
+                load_limits=lambda p: limits,
+                read_now=lambda real, lim: (fake_robot._pose, fake_robot._joints),
+                connect=lambda real, lim: fake_robot,
+                move_to=spy_move_to,
+                move_home=lambda r, l: events.append("move_home"),
+            )
+            fake_cam = SimpleNamespace(close=lambda: None, check=lambda reconnect=True: True)
+            fake_mod = SimpleNamespace(
+                FIND_BY_HEIGHT=False,
+                CameraSession=lambda: fake_cam,
+                STAGES=("촬영", "검출", "좌표변환", "모션+DO"),
+            )
+            failed_state = {"val": ""}
+            cam_err_state = {"val": ""}
+
+            with (
+                patch.object(d9, "_load", return_value=fake_mod),
+                patch.object(d9.App, "_failed_checks", side_effect=lambda: failed_state["val"]),
+                patch.object(d9.App, "_camera_before_motion", side_effect=lambda: cam_err_state["val"]),
+                patch.object(d9.pick_engine, "load_robot_io", return_value=fake_rio),
+                patch.object(d9.pick_engine, "connect_gripper", return_value=fake_gripper),
+                patch.object(d9.pick_engine, "gripper_wait_s", return_value=0.0),
+                patch.object(
+                    twin_obstacles,
+                    "scan_real_scene",
+                    return_value={"objects": [dict(obj_1)], "auto_obstacles": [], "table_z_mm": 0.0},
+                ),
+            ):
+                app = d9.App(root_real, real=True)
+                app_ref["app"] = app
+                try:
+                    app.twin_scan({})
+
+                    # 1) Abort after grip keeps _held_object_id, appends recovery guide, blocks next pick_place
+                    abort_after_grip["armed"] = True
+                    p1 = app.twin_plan({
+                        "action": "pick_place",
+                        "object_id": "obj_1",
+                        "place": {"x_mm": 350.0, "y_mm": -210.0, "z_surface_mm": 0.0},
+                    })
+                    self.assertTrue(p1["ok"], p1.get("reason"))
+                    app.twin_execute({"token": p1["token"], "confirm": True, "estop_ok": True})
+                    st1 = _wait_for_state(app, {"stopped", "error", "done"})
+                    self.assertEqual(st1["state"], "stopped")
+                    self.assertEqual(st1["held_object_id"], "obj_1")
+                    self.assertIn("펜던트로 안전 위치에서 그리퍼를 열어", st1["message"])
+
+                    # Reset pose to home for next plan
+                    fake_robot._pose = limits.home_pose
+                    fake_robot._joints = limits.home_joints_deg
+                    p2 = app.twin_plan({
+                        "action": "pick_place",
+                        "object_id": "obj_1",
+                        "place": {"x_mm": 350.0, "y_mm": -210.0, "z_surface_mm": 0.0},
+                    })
+                    self.assertTrue(p2["ok"], p2.get("reason"))
+                    with self.assertRaises(d9.Reply) as held_ctx:
+                        app.twin_execute({"token": p2["token"], "confirm": True, "estop_ok": True})
+                    self.assertEqual(held_ctx.exception.status, 409)
+
+                    # Re-scan clears stale held state, invalidates p2, and re-planned pick_place runs release() before grip()
+                    app.twin_scan({})
+                    self.assertIsNone(app.twin_runner.status()["held_object_id"])
+                    self.assertIsNone(app.vault.peek(p2["token"]))
+                    p2b = app.twin_plan({
+                        "action": "pick_place",
+                        "object_id": "obj_1",
+                        "place": {"x_mm": 350.0, "y_mm": -210.0, "z_surface_mm": 0.0},
+                    })
+                    self.assertTrue(p2b["ok"], p2b.get("reason"))
+                    abort_after_grip["armed"] = False
+                    events.clear()
+                    move_calls.clear()
+                    app.twin_execute({"token": p2b["token"], "confirm": True, "estop_ok": True})
+                    st2 = _wait_for_state(app, {"done", "error", "stopped"})
+                    self.assertEqual(st2["state"], "done", st2.get("error"))
+                    self.assertIn("release", events)
+                    self.assertLess(events.index("release"), events.index("grip"))
+
+                    # 2) External robot move (> 5 deg) fails closed before any move_to
+                    fake_robot._pose = limits.home_pose
+                    fake_robot._joints = limits.home_joints_deg
+                    p3 = app.twin_plan({
+                        "action": "pick_place",
+                        "object_id": "obj_1",
+                        "place": {"x_mm": 350.0, "y_mm": -210.0, "z_surface_mm": 0.0},
+                    })
+                    self.assertTrue(p3["ok"], p3.get("reason"))
+                    fake_robot._joints = (limits.home_joints_deg[0] + 10.0, *limits.home_joints_deg[1:])
+                    move_calls.clear()
+                    app.twin_execute({"token": p3["token"], "confirm": True, "estop_ok": True})
+                    st3 = _wait_for_state(app, {"error", "done", "stopped"})
+                    self.assertEqual(st3["state"], "error")
+                    self.assertEqual(move_calls, [])
+
+                    # 3) Failed readiness / camera check blocks start()
+                    fake_robot._joints = limits.home_joints_deg
+                    p4 = app.twin_plan({
+                        "action": "pick_place",
+                        "object_id": "obj_1",
+                        "place": {"x_mm": 350.0, "y_mm": -210.0, "z_surface_mm": 0.0},
+                    })
+                    failed_state["val"] = "D6"
+                    with self.assertRaises(d9.Reply) as chk_ctx:
+                        app.twin_execute({"token": p4["token"], "confirm": True, "estop_ok": True})
+                    self.assertEqual(chk_ctx.exception.status, 400)
+                    failed_state["val"] = ""
+                    cam_err_state["val"] = "카메라 연결 끊김"
+                    with self.assertRaises(d9.Reply) as cam_ctx:
+                        app.twin_execute({"token": p4["token"], "confirm": True, "estop_ok": True})
+                    self.assertEqual(cam_ctx.exception.status, 400)
+                    cam_err_state["val"] = ""
+
+                    # 4) Engineer go_home invalidates twin vault tokens
+                    self.assertIsNotNone(app.vault.peek(p4["token"]))
+                    app.go_home({"confirm": True, "estop_ok": True})
+                    self.assertIsNone(app.vault.peek(p4["token"]))
+
+                    # 4b) Engineer execute invalidates twin vault tokens
+                    p4b = app.twin_plan({
+                        "action": "pick_place",
+                        "object_id": "obj_1",
+                        "place": {"x_mm": 350.0, "y_mm": -210.0, "z_surface_mm": 0.0},
+                    })
+                    self.assertIsNotNone(app.vault.peek(p4b["token"]))
+                    with patch.object(
+                        d9.pick_engine,
+                        "execute",
+                        return_value={"ok": False, "completed": False, "reason": "시뮬레이션 오류", "slot": {"name": "원통", "x_mm": 0.0, "y_mm": 0.0}},
+                    ):
+                        app.execute({"token": "eng_tok", "confirm": True, "estop_ok": True})
+                    self.assertIsNone(app.vault.peek(p4b["token"]))
+
+                    # 5) eye_in_hand mid-loop home detour pauses at paused_for_confirm
+                    import threading
+                    rv = __import__("twin_planner")._load_deps(CODE_ROOT)[0]
+                    dh = rv.load_dh()
+                    to_flange, _ = d9.pick_engine._flange_from_tip(rv, dh, not limits.practice, limits)
+                    away_pose = robot_io.Pose(350.0, -210.0, 140.0, limits.tool_rotation_deg)
+                    away_q = rv.solve(dh, limits.home_joints_deg, rv.pose_matrix(rv.pose6(away_pose)) @ to_flange)
+                    fake_robot._pose = robot_io.to_flange(limits, away_pose)
+                    fake_robot._joints = tuple(float(v) for v in away_q)
+                    app.twin_obstacles({
+                        "action": "upsert",
+                        "obstacle": {
+                            "id": "home_detour_wall",
+                            "kind": "box",
+                            "label": "홈 우회 벽",
+                            "x_mm": 220.0,
+                            "y_mm": -210.0,
+                            "z_base_mm": 0.0,
+                            "width_x_mm": 40.0,
+                            "width_y_mm": 120.0,
+                            "height_mm": 220.0,
+                            "enabled": True,
+                        },
+                    })
+                    events.clear()
+                    detour_res = {"exc": None}
+
+                    def run_read_loop():
+                        try:
+                            app.twin_runner._read_loop_scene(fake_rio, fake_robot, fake_gripper, limits, do_scan=True, loop_idx=2)
+                        except BaseException as exc:
+                            detour_res["exc"] = exc
+
+                    app.twin_runner.reset_idle()
+                    t = threading.Thread(target=run_read_loop, daemon=True)
+                    t.start()
+                    paused_home = _wait_for_state(app, {"paused_for_confirm", "error", "done"})
+                    self.assertEqual(paused_home["state"], "paused_for_confirm", paused_home.get("error"))
+                    self.assertEqual(paused_home["pending_confirm"]["plan"]["status"], "detour_proposed")
+                    app.twin_stop({})
+                    t.join(timeout=2.0)
+                    self.assertIsNone(detour_res["exc"])
+                    self.assertNotIn("move_home", events)
+
+                    # 6) eye_in_hand mid-loop blocked home fails closed without calling move_home
+                    app.twin_runner._finish("stopped")
+                    app.twin_runner.reset_idle()
+                    app.twin_obstacles({
+                        "action": "upsert",
+                        "obstacle": {
+                            "id": "home_blocker",
+                            "kind": "box",
+                            "label": "홈 차단",
+                            "x_mm": 220.0,
+                            "y_mm": -240.0,
+                            "z_base_mm": 0.0,
+                            "width_x_mm": 60.0,
+                            "width_y_mm": 520.0,
+                            "height_mm": 350.0,
+                            "enabled": True,
+                        },
+                    })
+                    events.clear()
+                    with self.assertRaises(RuntimeError):
+                        app.twin_runner._read_loop_scene(fake_rio, fake_robot, fake_gripper, limits, do_scan=True, loop_idx=2)
+                    self.assertNotIn("move_home", events)
+                finally:
+                    app.close()
 
 
 if __name__ == "__main__":

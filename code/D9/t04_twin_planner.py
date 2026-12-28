@@ -817,6 +817,53 @@ class TestTwinPlanner(unittest.TestCase):
             dist = tp._point_to_segment_dist_2d(center, np.array(p0, dtype=float), np.array(p1, dtype=float))
             self.assertGreater(dist, 30.0 - 1e-6, f"segment {p0}->{p1} cuts through blocked zone (dist={dist:.2f})")
 
+    def test_tilted_gripper_side_collision_detected(self) -> None:
+        import twin_planner as tp
+
+        length = 172.0
+        tilt_rad = math.radians(8.0)
+        top_pt = np.array([100.0, -250.0, 200.0], dtype=float)
+        bottom_pt = np.array(
+            [100.0 + length * math.sin(tilt_rad), -250.0, 200.0 - length * math.cos(tilt_rad)],
+            dtype=float,
+        )
+        mid_x = 0.5 * (top_pt[0] + bottom_pt[0])
+        radius_mm = 40.0
+        margin_mm = tp.SAFETY_MARGIN_MM
+        # Box left face sits 3 mm past the midline cylinder threshold (so old 0.98 shortcut missed it),
+        # while the lower tilted edge penetrates radius + margin.
+        box_left = mid_x + radius_mm + margin_mm + 3.0
+        obs = _make_obs("tilt_hit", box_left + 30.0, -250.0, 60.0, 60.0, 100.0)
+        self.assertTrue(tp._tool_cylinder_hits_obstacle(top_pt, bottom_pt, radius_mm, obs, margin_mm=margin_mm))
+
+    def test_find_free_drop_slot_offsets_and_blocks_when_full(self) -> None:
+        import twin_planner as tp
+
+        obj1 = _make_cylinder("obj_1", 360.0, -240.0, height_mm=40.0, diam_mm=40.0)
+        obj2 = _make_cylinder("obj_2", 100.0, -300.0, height_mm=40.0, diam_mm=40.0)
+        min_spacing = 0.5 * float(self.gripper["open_mm"]) + float(self.gripper["thick_mm"]) + tp.SAFETY_MARGIN_MM + 20.0
+
+        # Occupied preferred slot -> finds nearby free slot strictly spaced >= min_spacing
+        slot, err = tp.find_free_drop_slot(
+            obj2, 360.0, -240.0, 0.0, None, [obj1, obj2], [],
+            root=CODE_ROOT, gripper=self.gripper, limits=self.limits,
+            used_drop_slots=[(360.0, -240.0)],
+        )
+        self.assertIsNotNone(slot, err)
+        self.assertEqual(err, "")
+        self.assertGreaterEqual(math.hypot(slot[0] - 360.0, slot[1] - (-240.0)), min_spacing - 1e-6)
+
+        # Small landing obstacle top already occupied -> returns (None, clear Korean error)
+        small_plat = _make_obs("plat_one", 300.0, -240.0, 90.0, 90.0, 50.0)
+        obj_on_plat = _make_cylinder("obj_top", 300.0, -240.0, height_mm=40.0, diam_mm=40.0, z_base_mm=50.0)
+        slot_full, err_full = tp.find_free_drop_slot(
+            obj2, 300.0, -240.0, 50.0, "plat_one", [obj_on_plat, obj2], [small_plat],
+            root=CODE_ROOT, gripper=self.gripper, limits=self.limits,
+            used_drop_slots=[(300.0, -240.0)],
+        )
+        self.assertIsNone(slot_full)
+        self.assertIn("적재 공간", err_full)
+
 
 if __name__ == "__main__":
     unittest.main()

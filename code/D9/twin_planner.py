@@ -295,7 +295,7 @@ def _tool_cylinder_hits_obstacle(
     """수직 자세 그리퍼/파지 물체는 평평한 바닥 원기둥으로, 기울어진 자세는 캡슐로 검사한다."""
     v = bottom_pt - top_pt
     length = float(np.linalg.norm(v))
-    if length > 1e-6 and abs(float(v[2])) / length > 0.98:
+    if length > 1e-6 and abs(float(v[2])) / length > 0.999:
         z_lo = min(float(top_pt[2]), float(bottom_pt[2]))
         z_hi = max(float(top_pt[2]), float(bottom_pt[2]))
         z_base = float(obs["z_base_mm"])
@@ -1734,6 +1734,8 @@ def _plan_pick_place_step(
         "safe_path": safe_path,
         "path_joints": path_joints,
         "pick_z_mm": round(pick_z, 2),
+        "place_x_mm": round(place_x, 2) + 0.0,
+        "place_y_mm": round(place_y, 2) + 0.0,
         "place_z_mm": round(place_z, 2),
         "z_surface_mm": round(z_surface, 2),
         "landing_obstacle_id": landing_obs_id,
@@ -1983,6 +1985,146 @@ def _aggregate_and_issue(req: dict, step_outs: list[dict], vault: PlanVault) -> 
     }
 
 
+def find_free_drop_slot(
+    target_obj: dict,
+    pref_x: float,
+    pref_y: float,
+    z_surface: float,
+    landing_obs_id: str | None,
+    objects: list[dict],
+    obstacles: list[dict],
+    *,
+    root: Path | None = None,
+    gripper: dict,
+    limits,
+    table_z_mm: float = 0.0,
+    rot: tuple[float, float, float] | None = None,
+    used_drop_slots: list[tuple[float, float]] | tuple[tuple[float, float], ...] = (),
+    grip_depth_mm: float | None = None,
+) -> tuple[tuple[float, float] | None, str]:
+    """목적지 (pref_x, pref_y)가 기존 물체·장애물로 차 있으면 작업 범위 내 인접 빈 적재 자리를 탐색한다."""
+    target_id = str(target_obj.get("id") or "")
+    obj_h = float(target_obj.get("height_mm", 40.0))
+    obj_long = float(target_obj.get("long_mm", target_obj.get("size_mm", 40.0)))
+    obj_short = float(target_obj.get("short_mm", obj_long))
+    obj_r = 0.5 * max(obj_long, obj_short)
+
+    if grip_depth_mm is None:
+        try:
+            _rv, _rio, gc, gio, pe = _load_deps(CODE_ROOT if root is None else Path(root))
+            try:
+                settings = pe.read_settings(CODE_ROOT if root is None else Path(root))
+            except SystemExit:
+                settings = {}
+            default_depth = settings.get("GRIP_DEPTH_MM")
+            if default_depth is None:
+                default_depth = gio.GRIP_DEPTH_MM if gio.GRIP_DEPTH_MM is not None else 17.0
+            raw_depth = gio.grip_depth(str(target_obj.get("class") or "물체"), default_depth)
+            jaw_len_cfg = gripper.get("jaw_length_mm", gio.JAW_LENGTH_MM)
+            grip_depth_val = float(gc.checked_depth(raw_depth, obj_h, jaw_len_cfg, not limits.practice) or 0.0)
+        except Exception:
+            grip_depth_val = 17.0
+    else:
+        grip_depth_val = float(grip_depth_mm)
+
+    open_d = float(gripper.get("open_mm", 111.9))
+    thick = float(gripper.get("thick_mm", 8.0))
+    gripper_len = float(gripper.get("length_mm", getattr(limits, "tool_offset_mm", 172.0)))
+    gripper_clear = 0.5 * open_d + thick + SAFETY_MARGIN_MM
+    min_spacing = gripper_clear + obj_r
+    protrude = max(0.0, obj_h - grip_depth_val)
+
+    active_obs = [dict(o) for o in obstacles if o.get("enabled", True)]
+    landing_obs = None
+    if landing_obs_id is not None:
+        landing_obs = next((o for o in active_obs if o["id"] == landing_obs_id), None)
+        if landing_obs is None:
+            return None, f"놓을 장애물({landing_obs_id})을 찾을 수 없습니다."
+        z_surface = float(landing_obs["z_base_mm"]) + float(landing_obs["height_mm"])
+
+    place_z = z_surface + obj_h - grip_depth_val
+    (x_lo, x_hi), (y_lo, y_hi), (z_lo, z_hi) = limits.workspace_mm
+    if place_z < max(float(limits.z_min_mm), float(z_lo)) - EPS or place_z > float(z_hi) + EPS:
+        return None, f"놓기 높이(Z {place_z:.1f} mm)가 작업 범위를 벗어납니다."
+
+    use_rot = limits.tool_rotation_deg if rot is None else rot
+    jaw0_deg = float(use_rot[2]) + float(gripper.get("jaw_offset_deg", 0.0))
+
+    combined_obs = list(active_obs)
+    existing_ids = {o["id"] for o in combined_obs}
+    other_objs: list[tuple[float, float, float]] = []
+    for obj in objects:
+        oid = str(obj.get("id") or "")
+        if oid == target_id:
+            continue
+        other_r = 0.5 * max(
+            float(obj.get("long_mm", obj.get("size_mm", 40.0))),
+            float(obj.get("short_mm", obj.get("size_mm", 40.0))),
+        )
+        other_objs.append((float(obj["x_mm"]), float(obj["y_mm"]), other_r))
+        if oid not in existing_ids:
+            combined_obs.append(_object_to_obstacle(obj, table_z_mm))
+
+    place_ignore = {target_id}
+    if landing_obs_id is not None and place_z >= z_surface - EPS:
+        place_ignore.add(landing_obs_id)
+
+    blocking_obs = [
+        o for o in active_obs
+        if o["id"] != landing_obs_id
+        and float(o["z_base_mm"]) + float(o["height_mm"]) > place_z - protrude - EPS
+        and float(o["z_base_mm"]) < place_z + gripper_len + SAFETY_MARGIN_MM
+    ]
+
+    def slot_is_free(cx: float, cy: float) -> bool:
+        if not (x_lo - EPS <= cx <= x_hi + EPS and y_lo - EPS <= cy <= y_hi + EPS):
+            return False
+        if landing_obs is not None and _check_landing_footprint(target_obj, cx, cy, landing_obs):
+            return False
+        for sx, sy in used_drop_slots:
+            if math.hypot(cx - float(sx), cy - float(sy)) < min_spacing - EPS:
+                return False
+        for ox, oy, other_r in other_objs:
+            if math.hypot(cx - ox, cy - oy) < gripper_clear + max(obj_r, other_r) - EPS:
+                return False
+        if blocking_obs:
+            pt = np.array([[cx, cy]], dtype=float)
+            for obs in blocking_obs:
+                if float(_obs_xy_distances(pt, obs)[0]) < gripper_clear - EPS:
+                    return False
+        if check_jaw_clearance((cx, cy), place_z, jaw0_deg, gripper, combined_obs, ignore_ids=place_ignore):
+            return False
+        return True
+
+    if slot_is_free(float(pref_x), float(pref_y)):
+        return (round(float(pref_x), 2) + 0.0, round(float(pref_y), 2) + 0.0), ""
+
+    step = math.ceil(min_spacing) + 1.0
+    if landing_obs is not None:
+        max_span = max(float(landing_obs["width_x_mm"]), float(landing_obs.get("width_y_mm", landing_obs["width_x_mm"])))
+    else:
+        max_span = max(x_hi - x_lo, y_hi - y_lo)
+    max_ring = max(1, int(math.ceil(max_span / step)))
+    offsets = [
+        (ix, iy)
+        for ix in range(-max_ring, max_ring + 1)
+        for iy in range(-max_ring, max_ring + 1)
+        if not (ix == 0 and iy == 0)
+    ]
+    offsets.sort(key=lambda pair: (pair[0] * pair[0] + pair[1] * pair[1], abs(pair[1]), abs(pair[0])))
+
+    for ix, iy in offsets:
+        cx = round(float(pref_x) + ix * step, 2) + 0.0
+        cy = round(float(pref_y) + iy * step, 2) + 0.0
+        if slot_is_free(cx, cy):
+            return (cx, cy), ""
+
+    return None, (
+        f"목적지 ({pref_x:.0f}, {pref_y:.0f} mm) 주변 작업 범위 내에 기존 물체·장애물과 겹치지 않는 "
+        f"빈 적재 공간(간격 {min_spacing:.0f} mm 이상)이 없습니다."
+    )
+
+
 def plan_request(
     req: dict,
     *,
@@ -2080,11 +2222,22 @@ def plan_request(
                 }
             remaining.sort(key=lambda o: (math.hypot(float(o["x_mm"]), float(o["y_mm"])), float(o["x_mm"]), float(o["y_mm"])))
             first_obj = remaining[0]
+            slot_x, slot_y = px, py
+            if req.get("auto_offset_place", False):
+                free_slot, slot_err = find_free_drop_slot(
+                    first_obj, px, py, z_surface, landing_id, sim_objects, sim_obstacles,
+                    root=Path(root), gripper=gripper, limits=limits, table_z_mm=table_z_mm,
+                    rot=_parse_rotation(req, limits.tool_rotation_deg),
+                    used_drop_slots=req.get("used_drop_slots") or (),
+                )
+                if free_slot is None:
+                    return _blocked_response(slot_err)
+                slot_x, slot_y = free_slot
             preview_step = {
                 "action": "pick_place",
                 "object_id": str(first_obj["id"]),
                 "object": first_obj,
-                "place": {"x_mm": px, "y_mm": py, "z_surface_mm": z_surface, "landing_obstacle_id": landing_id},
+                "place": {"x_mm": slot_x, "y_mm": slot_y, "z_surface_mm": z_surface, "landing_obstacle_id": landing_id},
                 "via_points": req.get("via_points") or [],
                 "speed_mm_s": req.get("speed_mm_s"),
             }

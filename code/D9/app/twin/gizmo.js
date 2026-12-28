@@ -668,7 +668,7 @@ export function createGizmoController({
     const direct = c.directTarget || null;
 
     if (mode === "edit") {
-      if (selObs && selObs.source === "manual") {
+      if (selObs && selObs.source === "manual" && !c.isRunning) {
         return {
           type: "obstacle",
           obs: selObs,
@@ -706,7 +706,7 @@ export function createGizmoController({
       return null;
     }
 
-    if ((mode === "add_box" || mode === "add_cylinder") && selObs && selObs.source === "manual") {
+    if ((mode === "add_box" || mode === "add_cylinder") && selObs && selObs.source === "manual" && !c.isRunning) {
       return {
         type: "obstacle",
         obs: selObs,
@@ -754,7 +754,7 @@ export function createGizmoController({
     const obstacles = Array.isArray(c.obstacles) ? c.obstacles : [];
     const selObs = selectedObsId ? obstacles.find((o) => o.id === selectedObsId) : null;
 
-    if (selObs && selObs.source === "manual" && (mode === "edit" || mode === "add_box" || mode === "add_cylinder")) {
+    if (!c.isRunning && selObs && selObs.source === "manual" && (mode === "edit" || mode === "add_box" || mode === "add_cylinder")) {
       showObstacleHandles(selObs);
     } else {
       obsHandlesGroup.visible = false;
@@ -845,6 +845,12 @@ export function createGizmoController({
       const hHits = raycaster.intersectObjects(handles, false);
       if (hHits.length) {
         const kind = hHits[0].object.userData.gizmoHandle;
+        if (c.isRunning && (kind === "obs_move" || kind === "obs_resize" || (kind === "z_arrow" && zTarget?.type === "obstacle"))) {
+          domElement.style.cursor = "not-allowed";
+          hoverDirty = true;
+          reqRender();
+          return;
+        }
         if (kind === "z_arrow") {
           zShaftMat.color.set(GIZMO_COLORS.zArrowHover);
           zShaftMat.emissiveIntensity = 0.7;
@@ -945,6 +951,12 @@ export function createGizmoController({
       reqRender();
       return;
     } else if (mode === "add_box" || mode === "add_cylinder") {
+      if (c.isRunning) {
+        domElement.style.cursor = "not-allowed";
+        hoverDirty = true;
+        reqRender();
+        return;
+      }
       const fHit = intersectTable(tableZ);
       if (fHit) {
         const cl = clampXYToWorkspace(fHit.x, fHit.y, ws);
@@ -1256,6 +1268,9 @@ export function createGizmoController({
         const hitObj = hHits[0].object;
         const kind = hitObj.userData.gizmoHandle;
         if (kind === "z_arrow" && zTarget) {
+          if (c.isRunning && zTarget.type === "obstacle") {
+            return;
+          }
           const anchor = new THREE.Vector3(zTarget.x, zTarget.y, zTarget.zTip);
           const vHit = intersectVerticalPlaneThrough(anchor);
           const grabOffsetZ = vHit ? anchor.z - vHit.z : 0;
@@ -1275,6 +1290,7 @@ export function createGizmoController({
         const selectedObsId = c.selectedObstacleId ?? c.selectedId ?? null;
         const selObs = (c.obstacles || []).find((o) => o.id === selectedObsId);
         if (kind === "obs_move" && selObs && selObs.source === "manual") {
+          if (c.isRunning) return;
           const planeZ = Number(selObs.z_base_mm || tableZ);
           const fHit = intersectTable(planeZ);
           if (fHit) {
@@ -1292,6 +1308,7 @@ export function createGizmoController({
           }
         }
         if (kind === "obs_resize" && selObs && selObs.source === "manual") {
+          if (c.isRunning) return;
           const ci = Number(hitObj.userData.cornerIndex || 0);
           const wx = Number(selObs.width_x_mm || DEFAULT_OBS_WX);
           const wy = selObs.kind === "cylinder" ? wx : Number(selObs.width_y_mm || DEFAULT_OBS_WY);
@@ -1348,7 +1365,7 @@ export function createGizmoController({
     }
 
     // 3) add_box / add_cylinder: 바닥에서 드래그로 밑면 그리기
-    if (mode === "add_box" || mode === "add_cylinder") {
+    if ((mode === "add_box" || mode === "add_cylinder") && !c.isRunning) {
       const fHit = intersectTable(tableZ);
       if (fHit) {
         const cl = clampXYToWorkspace(fHit.x, fHit.y, ws);

@@ -136,6 +136,7 @@ let callbacks = {};
 let loading = Promise.resolve();
 let currentJawR = null;
 let liveHeldId = null;
+let isRunning = false;
 
 const tipFrame = new THREE.Matrix4();
 const scratchMat = new THREE.Matrix4();
@@ -1437,6 +1438,7 @@ const gizmo = createGizmoController({
     viaPointMeshes,
     directTargetMesh,
     stageEl,
+    isRunning,
   }),
   callbacks: {
     onRender: render,
@@ -1548,6 +1550,7 @@ async function load(options = {}) {
   playing = false;
   stopAnimLoop();
   data = reply;
+  isRunning = data.run_status?.state === "running";
 
   if (data.camera_setup) {
     window.dispatchEvent(new CustomEvent("camera-setup-changed", { detail: { camera_setup: data.camera_setup } }));
@@ -1837,9 +1840,22 @@ async function readRobot() {
   render();
 }
 
+function setRunningState(running) {
+  isRunning = Boolean(running);
+  gizmo.sync();
+  render();
+}
+
 // ---- 기본 UI 이벤트 연결 ----
 if (view && typeof ResizeObserver !== "undefined") {
-  new ResizeObserver(resize).observe(view);
+  let viewResizeRaf = 0;
+  new ResizeObserver(() => {
+    if (viewResizeRaf) return;
+    viewResizeRaf = requestAnimationFrame(() => {
+      viewResizeRaf = 0;
+      resize();
+    });
+  }).observe(view);
 }
 window.addEventListener("twin-changed", () => reload());
 window.addEventListener("role-changed", (ev) => {
@@ -1893,6 +1909,7 @@ export const twinScene = {
   setDraftPlan,
   clearDraftPlan,
   setLiveRobotState,
+  setRunningState,
   setViewAll,
   setViewTop,
   playPlan,

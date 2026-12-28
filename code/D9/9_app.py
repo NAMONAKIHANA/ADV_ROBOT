@@ -51,6 +51,8 @@ BUSY = "실행 중입니다. 지금 실행이 끝난 뒤 다시 누르세요."
 NOT_CONFIRMED = "확인이 빠졌습니다. 비상정지 버튼 옆에 사람이 있는지 확인하고 다시 누르세요. 로봇은 움직이지 않았습니다."
 SIM_WAYPOINT_S = 0.01
 AUTO_REMAINING_RADIUS_MM = 50.0
+START_POSE_TOL_DEG = 5.0
+HELD_ABORT_GUIDE = "물체를 잡은 채 중단되었습니다. 펜던트로 안전 위치에서 그리퍼를 열어 물체를 치운 뒤 장면 촬영으로 상태를 갱신하세요."
 DEFAULT_GRIPPER = {
     "tip": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 172.0], [0.0, 0.0, 0.0, 1.0]],
     "length_mm": 172.0,
@@ -318,6 +320,13 @@ class TwinRunner:
                 "error": self._error,
             }
 
+    def clear_held_state(self) -> None:
+        with self._cond:
+            if self._state in ("running", "paused_for_confirm"):
+                return
+            self._held_object_id = None
+            self._gripper_known_open = False
+
     def reset_idle(self) -> None:
         with self._cond:
             if self._state in ("running", "paused_for_confirm"):
@@ -358,7 +367,18 @@ class TwinRunner:
         if not self._motion_lock.acquire(blocking=False):
             raise Reply(BUSY, 409)
         try:
+            self.app._check_real_motion_preflight()
             with self.app.twin_state_lock:
+                plan_record = self.app.vault.peek(token)
+                if plan_record is None:
+                    raise Reply("확인 번호가 없거나 만료·사용되었거나 장애물이 변경되었습니다. 경로를 다시 계획하세요.", 400)
+                has_pick = any(
+                    str(w.get("gripper_action") or "").strip().lower() == "close"
+                    for w in (plan_record.get("safe_path") or [])
+                )
+                with self._cond:
+                    if self.app.real and self._held_object_id is not None and has_pick:
+                        raise Reply(HELD_ABORT_GUIDE, 409)
                 plan_record = self.app._consume_token_checked_unlocked(token)
                 if plan_record is None:
                     raise Reply("확인 번호가 없거나 만료·사용되었거나 장애물이 변경되었습니다. 경로를 다시 계획하세요.", 400)
@@ -429,6 +449,7 @@ class TwinRunner:
                 raise Reply("확인 번호가 맞지 않습니다. 현재 대기 중인 작업의 확인 번호로 다시 시도하세요.", 400)
 
         override_tok = (override_plan_token or "").strip() or None
+        self.app._check_real_motion_preflight()
         with self.app.twin_state_lock:
             if override_tok is not None:
                 chosen = self.app._consume_token_checked_unlocked(override_tok)
@@ -481,6 +502,11 @@ class TwinRunner:
     def _finish(self, state: str, message: str = "", error: str = "") -> None:
         stale_token = None
         with self._cond:
+            if self.app.real and state in ("stopped", "error") and self._held_object_id is not None:
+                if HELD_ABORT_GUIDE not in message:
+                    message = f"{message} {HELD_ABORT_GUIDE}".strip()
+                if state == "error" and HELD_ABORT_GUIDE not in error:
+                    error = f"{error} {HELD_ABORT_GUIDE}".strip()
             if self._pending_confirm is not None:
                 stale_token = self._pending_confirm.get("token")
             self._pending_confirm = None
@@ -503,12 +529,14 @@ class TwinRunner:
         loop_idx: int,
         step_idx: int,
         paused_scene: dict,
+        place: dict | None = None,
     ) -> dict | None:
         pending = {
             "token": token,
             "reason": reason,
             "plan": _compact_plan_for_confirm(plan_result),
             "next_object": next_object,
+            "place": copy.deepcopy(place) if place is not None else None,
             "loop_index": loop_idx,
             "step_index": step_idx,
         }
@@ -553,6 +581,18 @@ class TwinRunner:
         )
         wait_s = pick_engine.gripper_wait_s(self.app.root) if self.app.real else 0.0
 
+        if self.app.real:
+            self.app._check_real_motion_preflight(as_runtime=True)
+            if path_joints:
+                planned_start_q = path_joints[0]
+                live_start_q = [float(j) for j in robot.joints_deg()]
+                max_diff = max(abs(a - b) for a, b in zip(live_start_q, planned_start_q))
+                if max_diff > START_POSE_TOL_DEG:
+                    raise RuntimeError(
+                        f"로봇 현재 자세가 계획 시작 자세와 다릅니다(관절 차이 최대 {max_diff:.1f}°, 허용 {START_POSE_TOL_DEG:.1f}°). "
+                        "경로를 다시 계획하세요."
+                    )
+
         # pick_place 하강 전 그리퍼가 닫혀 있을 수 있으므로 열림 상태를 보장한다(pick_engine.execute와 동일).
         if self.app.real and any(str(w.get("gripper_action") or "").strip().lower() == "close" for w in safe_path):
             with self._cond:
@@ -596,10 +636,15 @@ class TwinRunner:
                     if not self._interruptible_wait(wait_s):
                         return False
                 elif grip_act == "open":
+                    with self._cond:
+                        was_holding = self._held_object_id is not None
                     gripper.release()
                     with self._cond:
                         self._held_object_id = None
                         self._gripper_known_open = True
+                    if was_holding:
+                        with self.app.twin_state_lock:
+                            self.app.moved += 1
                     if not self._interruptible_wait(wait_s):
                         return False
                 with self._cond:
@@ -609,9 +654,13 @@ class TwinRunner:
                     self._message = f"이동 중: {wp.get('name', idx + 1)}"
                 fallback_q = live_q
             else:
+                prev_held = self.app.sim.snapshot()["held_object_id"]
                 all_obs = self.app._combined_obstacles()
                 self.app.sim.apply_waypoint(wp, wp_joints, all_obstacles=all_obs)
                 snap = self.app.sim.snapshot()
+                if str(wp.get("gripper_action") or "").strip().lower() == "open" and prev_held is not None:
+                    with self.app.twin_state_lock:
+                        self.app.moved += 1
                 with self._cond:
                     self._waypoint_index = idx
                     self._step_index = int(wp.get("step_index", 0))
@@ -622,7 +671,16 @@ class TwinRunner:
                     return False
         return not self._is_stop_requested()
 
-    def _read_loop_scene(self, robot_io, robot, limits, *, do_scan: bool) -> tuple[object, list[float], list[dict], list[dict], float, int] | None:
+    def _read_loop_scene(
+        self,
+        robot_io,
+        robot,
+        gripper,
+        limits,
+        *,
+        do_scan: bool,
+        loop_idx: int = 1,
+    ) -> tuple[object, list[float], list[dict], list[dict], float, int] | None:
         if not self.app.real:
             snap = self.app.sim.snapshot()
             with self.app.twin_state_lock:
@@ -648,12 +706,75 @@ class TwinRunner:
                 if diff > robot_io.HOME_TOL_DEG:
                     if self._is_stop_requested():
                         return None
-                    robot_io.move_home(robot, limits)
-                    if self._is_stop_requested():
+                    with self.app.twin_state_lock:
+                        home_objects = [dict(o) for o in self.app._twin_objects_cache]
+                        home_table_z = float(self.app._table_z_mm)
+                        home_obs = self.app._combined_obstacles_unlocked()
+                        home_epoch = self.app._scene_epoch
+                    planner = _twin_planner_mod()
+                    home_plan = planner.plan_request(
+                        {"action": "home"},
+                        root=self.app.root,
+                        limits=limits,
+                        gripper=self.app._gripper_shape_safe(limits),
+                        current_pose=cur_pose,
+                        current_joints=cur_joints,
+                        objects=home_objects,
+                        obstacles=home_obs,
+                        table_z_mm=home_table_z,
+                        vault=self.app.vault,
+                    )
+                    if not home_plan.get("ok") or home_plan.get("status") == "blocked":
+                        raise RuntimeError(
+                            f"손목 카메라 재촬영 전 홈 복귀 경로가 차단되었습니다: {home_plan.get('reason') or '장애물 충돌'}"
+                        )
+                    if not self.app._bind_or_reject_token(home_plan.get("token"), home_epoch):
+                        return None
+                    if home_plan.get("status") == "detour_proposed":
+                        reason = f"손목 카메라 재촬영 전 홈 복귀 우회 경로 확인이 필요합니다({home_plan.get('detour_summary')})."
+                        paused_scene = {
+                            "pose": cur_pose,
+                            "joints": list(cur_joints),
+                            "objects": home_objects,
+                            "obstacles": home_obs,
+                            "table_z_mm": home_table_z,
+                        }
+                        chosen_home = self._wait_for_confirm(
+                            reason,
+                            home_plan["token"],
+                            home_plan,
+                            next_object=None,
+                            loop_idx=loop_idx,
+                            step_idx=0,
+                            paused_scene=paused_scene,
+                        )
+                        if chosen_home is None:
+                            return None
+                    else:
+                        with self.app.twin_state_lock:
+                            chosen_home = self.app._consume_token_checked_unlocked(home_plan["token"])
+                        if chosen_home is None:
+                            return None
+                    if not self._exec_plan(chosen_home, robot_io, robot, gripper, limits):
                         return None
                     flange_pose = robot.tool_pose()
                     cur_pose = robot_io.to_tip(limits, flange_pose)
                     cur_joints = [float(j) for j in robot.joints_deg()]
+                    diff_after = max(abs(a - b) for a, b in zip(cur_joints, limits.home_joints_deg))
+                    safe_home = chosen_home.get("safe_path") or []
+                    at_home_pose = bool(safe_home) and math.dist(
+                        (cur_pose.x_mm, cur_pose.y_mm, cur_pose.z_mm),
+                        (float(safe_home[-1]["x_mm"]), float(safe_home[-1]["y_mm"]), float(safe_home[-1]["z_mm"])),
+                    ) <= 5.0
+                    if diff_after > robot_io.HOME_TOL_DEG and at_home_pose:
+                        if self._is_stop_requested():
+                            return None
+                        robot_io.move_home(robot, limits)
+                        if self._is_stop_requested():
+                            return None
+                        flange_pose = robot.tool_pose()
+                        cur_pose = robot_io.to_tip(limits, flange_pose)
+                        cur_joints = [float(j) for j in robot.joints_deg()]
             scan = _twin_obstacles_mod().scan_real_scene(
                 self.app.root,
                 self.app.camera,
@@ -673,6 +794,7 @@ class TwinRunner:
                 self.app._table_z_mm = table_z
                 self.app._arm_in_view_warning = arm_warn
                 self.app._has_scanned = True
+                self.app._twin_scanned_real = True
                 self.app._invalidate_vault_and_bump_epoch_unlocked()
                 all_obs = self.app._combined_obstacles_unlocked()
                 epoch = self.app._scene_epoch
@@ -718,17 +840,50 @@ class TwinRunner:
                 return
 
             if loop_mode == "auto_remaining":
+                placed_ids: set[str] = set()
+                used_slots: list[tuple[float, float]] = []
+
+                def record_placed(plan_rec: dict, fallback_xy: tuple[float, float] | None = None) -> None:
+                    added_slot = False
+                    for sr in plan_rec.get("step_results") or []:
+                        if sr.get("action", "pick_place") != "pick_place":
+                            continue
+                        oid = sr.get("object_id")
+                        if oid:
+                            placed_ids.add(str(oid))
+                        if sr.get("place_x_mm") is not None and sr.get("place_y_mm") is not None:
+                            used_slots.append((float(sr["place_x_mm"]), float(sr["place_y_mm"])))
+                            added_slot = True
+                    if not added_slot and fallback_xy is not None:
+                        used_slots.append(fallback_xy)
+
+                with self.app.twin_state_lock:
+                    init_table_z = float(self.app._table_z_mm)
+                try:
+                    init_px, init_py, _init_zs, _init_lid = _place_from_req(req, init_table_z)
+                    init_fallback = (init_px, init_py)
+                except (TypeError, ValueError):
+                    init_fallback = None
+                record_placed(initial_plan, init_fallback)
+
                 loop_idx = 1
                 while not self._is_stop_requested():
-                    scene = self._read_loop_scene(robot_io, robot, limits, do_scan=True)
+                    scene = self._read_loop_scene(robot_io, robot, gripper, limits, do_scan=True, loop_idx=loop_idx + 1)
                     if scene is None:
                         self._finish("stopped", message="작업을 중단했습니다.")
                         return
                     cur_pose, cur_joints, objects, all_obs, table_z, loop_epoch = scene
                     px, py, z_surface, landing_id = _place_from_req(req, table_z)
+                    exclude_slots = [*used_slots, (px, py)]
                     remaining = [
                         o for o in objects
-                        if math.hypot(float(o["x_mm"]) - px, float(o["y_mm"]) - py) > AUTO_REMAINING_RADIUS_MM
+                        # 실장비 재스캔은 obj_1..N 번호를 다시 매기므로 placed_ids는 ID가 영속적인 sim 모드에서만 제외하고,
+                        # 실장비/시뮬 모두 이미 사용한 모든 적재 슬롯 반경 내 물체를 제외한다.
+                        if (self.app.real or str(o.get("id") or "") not in placed_ids)
+                        and all(
+                            math.hypot(float(o["x_mm"]) - sx, float(o["y_mm"]) - sy) > AUTO_REMAINING_RADIUS_MM
+                            for sx, sy in exclude_slots
+                        )
                     ]
                     if not remaining:
                         self._finish("done", message="남은 물체가 없습니다. 작업을 완료했습니다.")
@@ -739,15 +894,35 @@ class TwinRunner:
                     with self._cond:
                         self._loop_current = loop_idx
                         self._loop_total = loop_idx - 1 + len(remaining)
+                    gripper_shape = self.app._gripper_shape_safe(limits)
+                    free_slot, slot_err = planner.find_free_drop_slot(
+                        next_obj,
+                        px,
+                        py,
+                        z_surface,
+                        landing_id,
+                        objects,
+                        all_obs,
+                        root=self.app.root,
+                        gripper=gripper_shape,
+                        limits=limits,
+                        table_z_mm=table_z,
+                        rot=limits.tool_rotation_deg,
+                        used_drop_slots=used_slots,
+                    )
+                    if free_slot is None:
+                        self._finish("error", message="다음 물체 놓을 자리 없음", error=slot_err)
+                        return
+                    slot_x, slot_y = free_slot
+                    next_place = {"x_mm": slot_x, "y_mm": slot_y, "z_surface_mm": z_surface, "landing_obstacle_id": landing_id}
                     next_req = {
                         "action": "pick_place",
                         "object_id": str(next_obj["id"]),
                         "object": next_obj,
-                        "place": {"x_mm": px, "y_mm": py, "z_surface_mm": z_surface, "landing_obstacle_id": landing_id},
+                        "place": next_place,
                         "via_points": req.get("via_points") or [],
                         "speed_mm_s": req.get("speed_mm_s"),
                     }
-                    gripper_shape = self.app._gripper_shape_safe(limits)
                     next_plan = planner.plan_request(
                         next_req,
                         root=self.app.root,
@@ -794,6 +969,7 @@ class TwinRunner:
                             loop_idx=loop_idx,
                             step_idx=0,
                             paused_scene=paused_scene,
+                            place=next_place,
                         )
                         if chosen is None:
                             self._finish("stopped", message="작업을 중단했습니다.")
@@ -808,6 +984,7 @@ class TwinRunner:
                     if not self._exec_plan(chosen, robot_io, robot, gripper, limits):
                         self._finish("stopped", message="작업을 중단했습니다.")
                         return
+                    record_placed(chosen, (slot_x, slot_y))
                 self._finish("stopped", message="작업을 중단했습니다.")
                 return
 
@@ -822,7 +999,7 @@ class TwinRunner:
                     self._waypoint_index = 0
                 if not self.app.real and sim_respawn:
                     self.app.sim.respawn_for_fixed_loop(req.get("steps") or [req])
-                scene = self._read_loop_scene(robot_io, robot, limits, do_scan=rescan_each_loop)
+                scene = self._read_loop_scene(robot_io, robot, gripper, limits, do_scan=rescan_each_loop, loop_idx=loop_idx)
                 if scene is None:
                     self._finish("stopped", message="작업을 중단했습니다.")
                     return
@@ -1028,6 +1205,7 @@ class App:
         self._table_z_mm = 0.0
         self._arm_in_view_warning = False
         self._has_scanned = False
+        self._twin_scanned_real = False
         self._scene_epoch = 0
         self._token_epochs: dict[str, int] = {}
         self._vault = None
@@ -1222,6 +1400,8 @@ class App:
         robot, camera = _answers([limits.ip, CAMERA_IP])
         with self.watch_lock:
             gripper = self._gripper_state(self._gripper_inputs(robot_io, limits.ip, robot))
+        if gripper == "open" and not self.twin_runner.is_active():
+            self.twin_runner.clear_held_state()
         return {"ok": True, "robot": robot, "camera": camera, "gripper": gripper}
 
     def _gripper_inputs(self, robot_io, ip: str, robot_up: bool) -> list[int] | None:
@@ -1369,6 +1549,24 @@ class App:
         """준비 점검에서 실패한 항목 번호들. 없으면 빈 문자열."""
         return ", ".join(r["id"] for r in readiness.run_all(self.root, True) if r["status"] == "fail")
 
+    def _check_real_motion_preflight(self, *, as_runtime: bool = False) -> None:
+        if not self.real:
+            return
+        failed = self._failed_checks()
+        if failed:
+            msg = f"준비 점검을 통과하지 못한 항목이 있습니다: {failed}. 고친 뒤 경로를 다시 계획하세요. 로봇은 움직이지 않았습니다."
+            if as_runtime:
+                raise RuntimeError(msg)
+            raise Reply(msg, 400)
+        with self.twin_state_lock:
+            scanned_real = self._twin_scanned_real
+        if scanned_real:
+            cam_err = self._camera_before_motion()
+            if cam_err:
+                if as_runtime:
+                    raise RuntimeError(cam_err)
+                raise Reply(cam_err, 400)
+
     def prepare(self, _body: dict) -> dict:
         if not self.real:
             raise Reply("시뮬레이션 모드에서는 디지털 트윈의 계획 기능을 사용하세요.", 400)
@@ -1447,6 +1645,8 @@ class App:
                                   before_motion=self._camera_before_motion if self.finder else None)
         out["frame_invalidated"] = assets is not self.frame_assets
         if out["reason"] != pick_engine.MISMATCH:  # 확인 번호가 틀려 거절된 요청은 회가 아니다
+            with self.twin_state_lock:
+                self._invalidate_vault_and_bump_epoch_unlocked()
             timings = {**out.get("timings_ns", {}), "motion_readiness": readiness_ns,
                        "execute_total": time.perf_counter_ns() - began}
             if out["completed"]:
@@ -1502,10 +1702,14 @@ class App:
         except robot_io.SafetyError as e:
             raise Reply(f"촬영 대기 자세로 가지 못했습니다: {e}") from None
         finally:
+            with self.twin_state_lock:
+                self._invalidate_vault_and_bump_epoch_unlocked()
             robot.close()
         return {"ok": True, "reason": "촬영 대기 자세에 도착했습니다."}
 
     def reset_slots(self, _body: dict) -> dict:
+        if not self.real:
+            raise Reply("시뮬레이션 모드에서는 시뮬레이션 초기화를 사용하세요.", 400)
         pick_engine.reset_slots(self.root)
         return {"ok": True, "reason": "놓을 곳을 모두 비웠습니다. 실제 놓을 곳의 물체도 치웠는지 보세요."}
 
@@ -1744,12 +1948,27 @@ class App:
         objects = [dict(o) for o in scan.get("objects") or []]
         auto_obs = [dict(o) for o in scan.get("auto_obstacles") or []]
         table_z = float(scan.get("table_z_mm", 0.0))
+        color = scan.get("color")
+        photo_name = None
+        frame_id = None
+        if isinstance(color, np.ndarray) and color.size > 0 and self.archive is not None:
+            if self.archive_done is not None:
+                with suppress(Exception):
+                    self.archive_done.result()
+            self.cycle_id = uuid4().hex
+            frame_id = self.cycle_id
+            scene_path = self.image_path("scene")
+            if scene_path is not None:
+                self._archive_images({scene_path: color})
+                photo_name = "scene"
+        self.twin_runner.clear_held_state()
         with self.twin_state_lock:
             self._twin_objects_cache = objects
             self._auto_obstacles = auto_obs
             self._table_z_mm = table_z
             self._arm_in_view_warning = arm_warn
             self._has_scanned = True
+            self._twin_scanned_real = True
             self._invalidate_vault_and_bump_epoch_unlocked()
             combined = self._combined_obstacles_unlocked()
         return {
@@ -1759,6 +1978,8 @@ class App:
             "table_z_mm": table_z,
             "camera_setup": setup,
             "arm_in_view_warning": arm_warn,
+            "photo": photo_name,
+            "frame_id": frame_id,
         }
 
     def twin_obstacles(self, body: dict) -> dict:
@@ -1809,7 +2030,7 @@ class App:
         }
 
     def twin_plan(self, body: dict) -> dict:
-        if self.real and self.twin_runner.is_running():
+        if self.lock.locked() or self.twin_runner.is_running():
             raise Reply(BUSY, 409)
         planner = _twin_planner_mod()
         rio = planner._load_deps(self.root)[1]
@@ -1838,9 +2059,11 @@ class App:
                     plan_epoch = self._scene_epoch
                 table_z = float(paused["table_z_mm"])
             else:
-                if self.twin_runner.is_running():
+                if self.lock.locked() or self.twin_runner.is_running():
                     raise Reply(BUSY, 409)
                 flange_pose, joints = robot_io.read_now(True, limits)
+                if self.lock.locked() or self.twin_runner.is_running():
+                    raise Reply(BUSY, 409)
                 cur_pose = robot_io.to_tip(limits, flange_pose)
                 cur_joints = [float(j) for j in joints]
                 with self.twin_state_lock:
