@@ -4,9 +4,14 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const STATUS_TEXT = { ok: "통과", fail: "실패", warn: "경고" };
 const STATUS_ICON = { ok: "i-ok", fail: "i-fail", warn: "i-warn", info: "i-wait" };
+const CAMERA_STATUS = {
+  disconnected: ["연결 안 됨", "warn"],
+  connected: ["연결됨", "ok"],
+  error: ["연결 오류", "fail"],
+};
 const STAGE_NAMES = ["촬영", "검출", "좌표변환", "경로", "동작"];
 
-const state = { real: false, busy: false, plan: null, readyFailed: 0 };
+const state = { real: false, captureNeedsEnter: false, busy: false, plan: null, readyFailed: 0 };
 const LINK_MS = 2000;
 const GRIPPER_TEXT = { open: "열림", closed: "닫힘", moving: "움직이는 중", off: "신호 없음" };
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -113,6 +118,7 @@ async function loadState() {
   const data = await api("/api/state");
   if (!data.ok) return;
   state.real = data.real;
+  state.captureNeedsEnter = data.capture_needs_enter;
   document.body.classList.toggle("real", data.real);
   const mode = $("#mode");
   mode.textContent = data.real ? "실제 장비 모드 · 실제 로봇이 움직입니다" : "연습 모드 · 로봇은 움직이지 않습니다";
@@ -157,9 +163,32 @@ async function loadReadiness() {
   if (data.failed) state.plan = null; // 점검이 실패가 되기 전에 만든 경로로는 움직이지 않는다. 고친 뒤 경로를 다시 만든다
   $("#check-list").replaceChildren(...data.items.map(checkItem));
   $("#summary").textContent = data.failed
-    ? `필수 점검 ${data.total}개 중 ${data.passed}개 통과 · 실패 ${data.failed}개 — 고친 뒤 「다시 점검」`
-    : `필수 점검 ${data.total}개 모두 통과${warned ? ` (경고 ${warned}개)` : ""} — 실행할 수 있습니다`;
+    ? `필수 설정 ${data.total}개 중 ${data.passed}개 통과 · 실패 ${data.failed}개 — 고친 뒤 「다시 점검」`
+    : `필수 설정 ${data.total}개 모두 통과${warned ? ` (경고 ${warned}개)` : ""}`;
   refreshButtons();
+}
+
+async function loadCamera() {
+  const box = $("#camera-check");
+  box.textContent = "카메라 연결 확인 중입니다.";
+  const data = await api("/api/camera/check", {});
+  const [label, kind] = CAMERA_STATUS[data.state] || ["확인 못 함", "fail"];
+  if (data.frame_invalidated) {
+    clearFrame("카메라 연결이 바뀌었습니다. 다시 촬영하세요.");
+    $("#notice").hidden = true;
+    twinChanged();
+  }
+  const detail = [data.ip && `최근 점검 · 설정 IP ${data.ip}`, data.reason,
+    data.frame_invalidated && "이전 경로를 폐기했습니다. 다시 촬영하세요."].filter(Boolean).join(" · ");
+  box.replaceChildren(
+    el("strong", { textContent: "카메라 " }),
+    el("span", { className: `status ${kind}` }, icon(STATUS_ICON[kind]), label),
+    el("span", { className: "hint", textContent: detail, hidden: !detail }),
+  );
+}
+
+function loadChecks() {
+  return busy("카메라 연결과 준비 상태를 확인합니다.", () => Promise.all([loadCamera(), loadReadiness()]));
 }
 
 // ---------- 단계 줄 ----------
@@ -220,14 +249,26 @@ function showPath(rows) {
     el("td", {}, r.gripper ? el("span", { className: "grip-tag", textContent: r.gripper }) : ""))));
 }
 
-function showShot() {
+function showRunTiming(data = {}) {
+  const box = $("#run-timing");
+  const parts = [];
+  if (typeof data.prepare_s === "number") parts.push(`촬영 → 경로 준비 ${fmt(data.prepare_s, 2)}초`);
+  if (typeof data.execute_s === "number") parts.push(`동작 확인 → 원위치 복귀 ${fmt(data.execute_s, 2)}초`);
+  box.textContent = parts.join(" · ");
+  box.hidden = !parts.length;
+}
+
+function showShot(frame) {
   const img = $("#shot");
   img.onload = () => {
     img.hidden = false;
     $("#shot-caption").textContent = state.real ? "검출 결과. 주황 상자(PICK)가 이번에 집을 물체, 파란 상자는 함께 인식한 물체입니다." : "검출 결과. 주황 상자가 목표 물체, 회색은 다른 물체, 흰 사각형은 작업대 영역입니다.";
   };
-  img.onerror = () => { img.hidden = true; };
-  img.src = `/api/image/target?t=${Date.now()}`;
+  img.onerror = () => {
+    img.hidden = true;
+    $("#shot-caption").textContent = "이번 촬영의 검출 사진을 불러오지 못했습니다.";
+  };
+  img.src = `/api/image/target?t=${Date.now()}&frame=${encodeURIComponent(frame || "")}`;
 }
 
 function showOverrides(used) {
@@ -240,11 +281,13 @@ function showOverrides(used) {
 function prepared(data) {
   const box = $("#notice");
   showStages(data.stages || []);
-  if (data.stages && data.stages.some((s) => s.name === "검출")) showShot();
+  if (data.target_image) showShot(data.frame_id);
+  else $("#shot-caption").textContent = "이번 촬영에서 표시할 검출 사진이 없습니다.";
   $("#moved").textContent = data.moved ?? $("#moved").textContent;
   $("#go-home").hidden = !data.need_home;
   if (data.base) showTarget(data);
   if (data.ok) {
+    showRunTiming(data);
     state.plan = data;
     showPath(data.path);
     showOverrides(data.overrides_used);
@@ -268,13 +311,23 @@ function twinChanged() {
   window.dispatchEvent(new Event("twin-changed"));
 }
 
-async function prepare() {
+function clearFrame(caption) {
   state.plan = null;
+  showRunTiming();
+  const img = $("#shot");
+  img.hidden = true;
+  img.onload = img.onerror = null;
+  img.removeAttribute("src");
+  $("#shot-caption").textContent = caption;
   showPath([]);
   showTarget({});
   resetStages();
-  setStage("촬영", "run", state.real ? "터미널에서 Enter" : "도는 중");
-  const data = await busy(state.real ? "앱을 띄운 터미널에서 Enter를 누르면 찍습니다. 이어서 검출 → 좌표 → 경로" : "촬영 → 검출 → 좌표 → 경로를 차례로 하는 중", () => api("/api/prepare", {}));
+}
+
+async function prepare() {
+  clearFrame("촬영 결과를 기다리는 중입니다.");
+  setStage("촬영", "run", state.captureNeedsEnter ? "터미널에서 Enter" : "촬영 중");
+  const data = await busy(state.captureNeedsEnter ? "앱을 띄운 터미널에서 Enter를 누르면 찍습니다." : "촬영 → 검출 → 좌표 → 경로를 차례로 하는 중", () => api("/api/prepare", {}));
   prepared(data);
   twinChanged();
 }
@@ -305,14 +358,20 @@ async function go() {
 }
 
 function executed(data) {
+  if (data.frame_invalidated) {
+    clearFrame("카메라 연결 상태를 확인한 뒤 다시 촬영하세요.");
+    twinChanged();
+  }
   const box = $("#notice");
   if (data.ok) {
-    setStage("동작", "ok", "완주");
+    showRunTiming(data);
+    setStage("동작", "ok", typeof data.execute_s === "number" ? `${data.execute_s} s` : "완주");
     $("#moved").textContent = data.moved;
-    notice(box, "ok", `옮겼습니다 (${data.moved}개째)`, `「${data.slot.name}」 자리에 놓고 원위치로 돌아왔습니다. 전체 ${data.total_s}초. 다음 물체는 「촬영」을 누르세요.`);
+    notice(box, data.log_warning ? "warn" : "ok", `옮겼습니다 (${data.moved}개째)`,
+      `「${data.slot.name}」 자리에 놓고 원위치로 돌아왔습니다.${data.log_warning ? ` ${data.log_warning}` : ""}`);
   } else {
     setStage("동작", "fail", "멈춤");
-    notice(box, "fail", "동작이 멈췄습니다", data.reason || "", data.detail || "");
+    notice(box, "fail", "동작이 멈췄습니다", [data.reason, data.log_warning].filter(Boolean).join(" "), data.detail || "");
   }
   loadPlaces(); // 놓은 뒤 돌아오다 멈춰도 그 자리에는 물체가 있다
 }
@@ -425,7 +484,7 @@ async function runTest(name) {
 // ---------- 시작 ----------
 
 function wire() {
-  $("#recheck").addEventListener("click", loadReadiness);
+  $("#recheck").addEventListener("click", loadChecks);
   $("#prepare").addEventListener("click", prepare);
   $("#estop").addEventListener("change", refreshButtons);
   $("#go").addEventListener("click", go);
@@ -435,4 +494,4 @@ function wire() {
 
 wire();
 watchLink();
-loadState().then(loadReadiness).then(loadPlaces);
+loadState().then(loadChecks).then(loadPlaces);

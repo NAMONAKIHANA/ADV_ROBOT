@@ -327,7 +327,7 @@ function addCamera(d, z0) {
   const c = seen = corners.map(([a, b]) => hit(a, b));
   c.forEach((q) => world.add(line([p, q], COLORS.camera)));
   world.add(line([...c, c[0]], COLORS.camera), label("찍힌 범위", c[3].clone().add(new THREE.Vector3(0, 0, 12)), COLORS.camera, 14));
-  if (onTable && d.photo) addPhoto(d.photo, hit, d.photo_fill);
+  if (onTable && d.photo) addPhoto(d.photo, hit, d.photo_fill, d.frame_id);
   const body = new THREE.Mesh(new THREE.BoxGeometry(90, 60, 50), mat(COLORS.camera));
   body.matrixAutoUpdate = false;
   body.matrix.makeBasis(right, down, look).setPosition(p);
@@ -340,7 +340,11 @@ function addCamera(d, z0) {
 
 /** 찍은 사진을 작업대 높이에 펼친다. 사진 안 자리마다 카메라에서 나간 선이 작업대와 만나는 곳에 놓는다.
  * fill(들어낸 자리를 덮을 색)이 있으면 목표 물체 마스크로 사진을 둘로 나눠 그린다: 들어낸 자리를 덮는 판과, 상자와 함께 옮겨질 물체 조각. */
-function addPhoto(name, hit, fill) {
+function photoUrl(name, frame) {
+  return `/api/image/${name}?t=${Date.now()}&frame=${encodeURIComponent(frame || "")}`;
+}
+
+function addPhoto(name, hit, fill, frame) {
   const n = 8, positions = [], uvs = [], index = [];
   for (let j = 0; j <= n; j += 1) {
     for (let i = 0; i <= n; i += 1) {
@@ -359,12 +363,12 @@ function addPhoto(name, hit, fill) {
   g.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
   g.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
   g.setIndex(index);
-  const map = new THREE.TextureLoader().load(`/api/image/${name}?t=${Date.now()}`, render);
+  const map = new THREE.TextureLoader().load(photoUrl(name, frame), render);
   map.colorSpace = THREE.SRGBColorSpace;
   photo = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ map, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));  // 바닥 눈금 선이 사진 위로 비치지 않게
   world.add(photo);
   if (!fill) return;
-  const alphaMap = new THREE.TextureLoader().load(`/api/image/mask?t=${Date.now()}`, render);
+  const alphaMap = new THREE.TextureLoader().load(photoUrl("mask", frame), render);
   const over = (look, lift) => new THREE.Mesh(g, new THREE.MeshBasicMaterial({ ...look, alphaMap, alphaTest: 0.5, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: lift, polygonOffsetUnits: lift }));
   cut = { hole: over({ color: fill }, -4), patch: over({ map }, -6), alphaMap };  // 마스크 안쪽만 그린다. 사진 위에 판, 그 위에 조각
   cut.patch.matrixAutoUpdate = false;
@@ -556,8 +560,12 @@ async function load() {
   addGrasp(data.grasp, data.gripper);
   addPlaces(data.places, data.slot);
   ["pick", "place"].forEach((key) => { document.getElementById(`twin-${key}`).disabled = !data.grasp; });
-  photoBox.hidden = !data.photo;
-  if (data.photo) photoBox.querySelector("img").src = `/api/image/${data.photo}?t=${Date.now()}`;
+  const photoImage = photoBox.querySelector("img");
+  photoBox.hidden = true;
+  photoImage.onload = () => { photoBox.hidden = false; };
+  photoImage.onerror = () => { photoBox.hidden = true; };
+  if (data.photo) photoImage.src = photoUrl(data.photo, data.frame_id);
+  else photoImage.removeAttribute("src");
   writeLegend(data);
   show("info", data.notes.join(" "));
   resize();

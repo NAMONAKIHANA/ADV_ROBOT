@@ -19,12 +19,15 @@ import threading
 import time
 import traceback
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from datetime import datetime
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
 from typing import ClassVar
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
+from uuid import uuid4
 
 import cv2
 import numpy as np
@@ -62,12 +65,11 @@ def _load(path: Path, name: str) -> ModuleType:
     return module
 
 
-def photo_fill(photo: Path, mask: Path) -> str | None:
+def photo_fill(img: np.ndarray | None, region: np.ndarray | None) -> str | None:
     """작업대에 펼친 사진에서 목표 물체를 들어낸 자리를 덮을 색(#rrggbb): 마스크 바깥 둘레 띠(폭 7 px)의 가운데 값.
 
     마스크(D5 target_mask.png)가 없거나 비었거나 사진과 크기가 다르면 None이고, 그러면 디지털 트윈은 사진 속 물체를 옮기지 않는다.
     """
-    img, region = cv2.imread(str(photo)), cv2.imread(str(mask), cv2.IMREAD_GRAYSCALE)
     if img is None or region is None or region.shape != img.shape[:2]:
         return None
     ring = (cv2.dilate(region, np.ones((15, 15), np.uint8)) > 0) & (region == 0)
@@ -141,6 +143,13 @@ class App:
         self.target_path: Path | None = None
         self.run_all = _load(self.root / "D8" / "2_run_all.py", "_d9_app_run_all")
         self.finder = _load(self.root / "D8" / "find_cylinder.py", "_d9_app_finder") if self.run_all.FIND_BY_HEIGHT else None
+        self.camera_io = self.finder.dice_pick if self.finder else _load(self.root / "dice_pick" / "dice_pick.py", "_d9_camera")
+        self.camera = self.camera_io.CameraSession()
+        self.archive = ThreadPoolExecutor(max_workers=1, thread_name_prefix="d9-image")
+        self.archive_done = None
+        self.frame_assets = None  # (회차 ID, 배열, 저장 작업). 첫 앱 촬영 전에는 D8이 저장한 파일을 읽는다.
+        self.timing_lock = threading.Lock()
+        self.cycle_id = ""
         self.demo = datetime.now().strftime("%Y-%m-%d %H:%M")  # 앱을 켠 시각이 시연 하나의 이름이다
         self.demo_runs = 0
         self.stage_s: dict[str, float] = {}
@@ -148,6 +157,12 @@ class App:
         self.watch = None
         self.watch_lock = threading.Lock()
         self.gripper_seen: float | None = None
+
+    def close(self) -> None:
+        try:
+            self.camera.close()
+        finally:
+            self.archive.shutdown()
 
     # ---------- 경로·파일 ----------
 
@@ -167,6 +182,7 @@ class App:
     def state(self, _body: dict) -> dict:
         return {
             "ok": True, "real": True, "busy": self.lock.locked(), "moved": self.moved,
+            "capture_needs_enter": self.finder is None,
         }
 
     def link(self, _body: dict) -> dict:
@@ -206,6 +222,86 @@ class App:
         failed = sum(r["status"] == "fail" for r in items)
         return {"ok": failed == 0, "items": items, "passed": sum(r["status"] == "ok" for r in items), "failed": failed, "total": len(items)}
 
+    def check_camera(self, _body: dict) -> dict:
+        """촬영을 시작한 뒤에는 앱이 사용하는 카메라 연결을 확인한다."""
+        camera = self.camera_io
+        report = {"ip": camera.CAMERA_IP}
+        try:
+            unchanged = self.camera.check()
+        except camera.CameraNotFound as error:
+            return {**report, "state": "disconnected", "reason": str(error), "frame_invalidated": self._discard_frame()}
+        except ImportError as error:
+            return {**report, "state": "error", "reason": f"Mech-Eye SDK를 불러오지 못했습니다: {error}",
+                    "frame_invalidated": self._discard_frame()}
+        except (camera.SafetyError, OSError, RuntimeError) as error:
+            return {**report, "state": "error", "reason": str(error), "frame_invalidated": self._discard_frame()}
+        return {**report, "state": "connected", "frame_invalidated": not unchanged and self._discard_frame()}
+
+    def _discard_frame(self) -> bool:
+        if self.frame_assets is None or not self.frame_assets[1]:
+            return False
+        pick_engine.discard()
+        self.frame_assets = (self.cycle_id, {}, {})
+        return True
+
+    def _camera_before_motion(self) -> str:
+        try:
+            if self.camera.check(reconnect=False):
+                return ""
+            reason = "촬영에 사용한 카메라 연결이 끊겼습니다."
+        except (self.camera_io.SafetyError, ImportError, OSError, RuntimeError) as error:
+            reason = f"촬영에 사용한 카메라 연결을 확인할 수 없습니다: {error}"
+        self._discard_frame()
+        return f"{reason} 다시 촬영하세요."
+
+    def _record_timing(self, cycle_id: str, event: str, timings: dict, **details) -> None:
+        path = self.root / "D9" / "captures" / "timings.jsonl"
+        entry = {"cycle": cycle_id, "event": event, "time": datetime.now().astimezone().isoformat(timespec="milliseconds"),
+                 "timings_ns": timings, **details}
+        try:
+            with self.timing_lock:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except OSError as error:
+            print(f"{path.name} 기록 실패: {error}", file=sys.stderr)
+
+    def _archive_image(self, path: Path, pixels: np.ndarray, timings: dict, errors: list, keep_bytes: bool) -> bytes | None:
+        began = time.perf_counter_ns()
+        try:
+            ok, buf = cv2.imencode(path.suffix, pixels)
+            if not ok:
+                raise ValueError("이미지를 인코딩하지 못했습니다.")
+            data = buf.tobytes()
+        except (cv2.error, ValueError) as error:
+            errors.append(f"{path.name}: {error}")
+            return None
+        finally:
+            timings[f"encode_{path.stem}"] = time.perf_counter_ns() - began
+        began = time.perf_counter_ns()
+        temp = path.with_name(f".{path.name}.tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temp.write_bytes(data)
+            temp.replace(path)
+        except OSError as error:
+            with suppress(OSError):
+                temp.unlink(missing_ok=True)
+            errors.append(f"{path.name}: {error}")
+        finally:
+            timings[f"write_{path.stem}"] = time.perf_counter_ns() - began
+        return data if keep_bytes else None
+
+    def _archive_images(self, pending: dict) -> None:
+        display = [self.image_path(name) for name in ("target", "mask", "scene")]
+        paths = [path for path in display if path in pending] + [path for path in pending if path not in display]
+        timings, errors = {}, []
+        jobs = {path: self.archive.submit(self._archive_image, path, pending[path], timings, errors, path in display)
+                for path in paths}
+        self.frame_assets = (self.cycle_id, {path: pending[path] for path in display if path in pending}, jobs)
+        if jobs:
+            self.archive_done = self.archive.submit(self._record_timing, self.cycle_id, "archive", timings, errors=errors)
+
     # ---------- 촬영 → 검출 → 좌표 → 경로 ----------
 
     def _wait_pose_problem(self) -> str:
@@ -219,15 +315,18 @@ class App:
             return ""
         return f"로봇이 촬영 대기 자세가 아닙니다(관절 차이 최대 {diff:.1f}°, 허용 {robot_io.HOME_TOL_DEG}°). 「촬영 대기 자세로 보내기」를 누르세요."
 
-    def _run_stages(self) -> tuple[list[dict], dict | None]:
+    def _run_stages(self, frame: dict, pending: dict, timings: dict) -> tuple[list[dict], dict | None]:
         """촬영·검출·좌표변환을 D8 find_cylinder.py로 앱 안에서 돌린다(높이로 찾지 않으면 run_stage). (단계 결과, 멈췄으면 그 결과)."""
         done: list[dict] = []
-        for name, folder, args, outs in self._stages():
+        for (name, folder, args, outs), phase in zip(self._stages(), ("capture_stage", "detection", "base_coordinates")):
             if name == "검출":
                 self.target_path = outs[0]
-            start = time.monotonic()
-            reason = self.finder.run_step(name) if self.finder else self.run_all.run_stage(folder, args, outs)
-            done.append({"name": name, "ok": not reason, "reason": reason, "seconds": round(time.monotonic() - start, 1)})
+            start = time.perf_counter_ns()
+            reason = (self.finder.run_step(name, frame=frame, capture_camera=lambda: self.camera.capture(timings),
+                                           save_image=pending.__setitem__, timings=timings)
+                      if self.finder else self.run_all.run_stage(folder, args, outs))
+            timings[phase] = time.perf_counter_ns() - start
+            done.append({"name": name, "ok": not reason, "reason": reason, "seconds": round(timings[phase] / 1e9, 2)})
             if reason:
                 return done, done[-1]
         return done, None
@@ -237,22 +336,55 @@ class App:
         return ", ".join(r["id"] for r in readiness.run_all(self.root, True) if r["status"] == "fail")
 
     def prepare(self, _body: dict) -> dict:
-        began = time.monotonic()
+        began = time.perf_counter_ns()
         pick_engine.discard()  # 새로 찍다가 멈추면 전에 만든 경로가 남아 있지 않게 먼저 버린다
+        self.cycle_id = uuid4().hex
+        self.stage_s, self.prepare_s, self.target_path = {}, 0.0, None
+        frame, pending, timings = {}, {}, {}
+        out = {}
+        if self.finder:
+            self.frame_assets = (self.cycle_id, {}, {})
+        try:
+            out = self._prepare(frame, pending, timings)
+        except Exception as error:
+            out = {"ok": False, "reason": str(error)}
+            raise
+        finally:
+            timings["prepare_total"] = time.perf_counter_ns() - began
+            self.prepare_s = timings["prepare_total"] / 1e9
+            self._record_timing(self.cycle_id, "prepare", timings, ok=bool(out.get("ok")), reason=out.get("reason", ""),
+                                camera_settings=self.camera.settings if "camera_capture" in timings else None,
+                                depth_quality=frame.get("depth_quality"), base_target=frame.get("base_target"))
+            if self.finder:
+                self._archive_images(pending)
+        return {**out, "prepare_s": round(self.prepare_s, 2), "frame_id": self.cycle_id if self.finder else None,
+                "target_image": self.image_path("target") in pending if self.finder else self.image_path("target").is_file()}
+
+    def _prepare(self, frame: dict, pending: dict, timings: dict) -> dict:
+        began = time.perf_counter_ns()
         failed = self._failed_checks()
+        timings["readiness"] = time.perf_counter_ns() - began
         if failed:
             raise Reply(f"준비 점검을 통과하지 못한 항목이 있습니다: {failed}. 왼쪽 점검 목록에서 고칠 날을 확인하세요.")
+        began = time.perf_counter_ns()
         problem = self._wait_pose_problem()
+        timings["wait_pose_check"] = time.perf_counter_ns() - began
         if problem:
             return {"ok": False, "stage": "촬영 대기 자세", "reason": problem, "need_home": True, "stages": []}
-        stages, stopped = self._run_stages()
+        if self.archive_done is not None:
+            began = time.perf_counter_ns()
+            self.archive_done.result()  # 이전 회차 파일의 교체가 끝난 뒤에만 새 촬영에서 파일을 비운다.
+            timings["previous_archive_wait"] = time.perf_counter_ns() - began
+        stages, stopped = self._run_stages(frame, pending, timings)
         self.stage_s = {s["name"]: s["seconds"] for s in stages}
         if stopped:
             finished = stopped["name"] == "검출" and "목표 물체(" in stopped["reason"] and "없습니다" in stopped["reason"]
             return {"ok": False, "done": finished, "moved": self.moved, "stage": stopped["name"], "reason": stopped["reason"], "stages": stages}
-        p = pick_engine.plan(True, root=self.root)
-        self.prepare_s = time.monotonic() - began
-        stages.append({"name": "경로", "ok": p["ok"], "reason": p["reason"], "seconds": 0.0})
+        began = time.perf_counter_ns()
+        p = pick_engine.plan(True, root=self.root, frame=frame if self.finder else None,
+                             save_image=pending.__setitem__ if self.finder else None, timings=timings)
+        timings["plan"] = time.perf_counter_ns() - began
+        stages.append({"name": "경로", "ok": p["ok"], "reason": p["reason"], "seconds": round(timings["plan"] / 1e9, 2)})
         base = _read_json(self.root / "D6" / "base_target.json") or {}
         found = _read_json(self.target_path) if self.target_path else None
         return {**p, "stage": "" if p["ok"] else "경로", "stages": stages, "target": found, "base": base, "moved": self.moved}
@@ -260,15 +392,32 @@ class App:
     # ---------- 동작 ----------
 
     def execute(self, body: dict) -> dict:
+        began = time.perf_counter_ns()
         _confirmed(body)
         failed = self._failed_checks()
+        readiness_ns = time.perf_counter_ns() - began
         if failed:  # 경로를 만든 뒤 설정 파일이 바뀌어 준비 점검이 실패가 됐다. 그 전에 만든 경로로는 움직이지 않는다
             pick_engine.discard()
             raise Reply(f"준비 점검을 통과하지 못한 항목이 있습니다: {failed}. 고친 뒤 경로를 다시 만드세요. 로봇은 움직이지 않았습니다.")
-        out = pick_engine.execute(str(body.get("token") or ""), True, self.root)
+        engine_began = time.perf_counter_ns()
+        assets = self.frame_assets
+        out = pick_engine.execute(str(body.get("token") or ""), True, self.root,
+                                  before_motion=self._camera_before_motion if self.finder else None)
+        out["frame_invalidated"] = assets is not self.frame_assets
         if out["reason"] != pick_engine.MISMATCH:  # 확인 번호가 틀려 거절된 요청은 회가 아니다
-            out["total_s"] = round(self.prepare_s + out.get("motion_s", 0.0), 1) if out["completed"] else ""
-            self._log_demo(out)
+            timings = {**out.get("timings_ns", {}), "motion_readiness": readiness_ns,
+                       "execute_total": time.perf_counter_ns() - began}
+            if out["completed"]:
+                timings["execute_to_home"] = engine_began - began + timings["engine_request_to_home"]
+                out["execute_s"] = round(timings["execute_to_home"] / 1e9, 2)
+                out["prepare_s"] = round(self.prepare_s, 2)
+            out["total_s"] = round(self.prepare_s + timings.get("execute_to_home", 0) / 1e9, 1) if out["completed"] else ""
+            self._record_timing(self.cycle_id, "execute", timings, ok=out["completed"], reason=out["reason"])
+            try:
+                self._log_demo(out)
+            except (OSError, UnicodeError, csv.Error) as error:
+                out["log_warning"] = f"시연 기록을 저장하지 못했습니다: {error}"
+                print(out["log_warning"], file=sys.stderr)
         if out["ok"]:
             self.moved += 1
         return {**out, "moved": self.moved}
@@ -284,12 +433,19 @@ class App:
             "기본", *([obj["name"], f"{obj['x_mm']:.1f}", f"{obj['y_mm']:.1f}", f"({spot['x_mm']:.1f}, {spot['y_mm']:.1f})"] if done else [""] * 4), out["total_s"],
         ]
         path = self.root / "D9" / "demo_log.csv"
-        new = not path.exists()
+        fields = ["시연", "회", "시각", "모드", "장면", "결과", "멈춘 이유", *(f"{s}_s" for s in self.run_all.STAGES),
+                  "변형", "물체", "물체_X_mm", "물체_Y_mm", "놓을 곳", "전체_s"]
+        header = []
+        if path.exists():
+            with path.open(encoding="utf-8-sig", newline="") as f:
+                header = next(csv.reader(f), [])
+        if header and header not in (fields, fields[:-1]):
+            raise csv.Error(f"{path.name}의 열 구성이 예상과 다릅니다.")
         with path.open("a", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f)
-            if new:
-                w.writerow(["시연", "회", "시각", "모드", "장면", "결과", "멈춘 이유", *(f"{s}_s" for s in self.run_all.STAGES), "변형", "물체", "물체_X_mm", "물체_Y_mm", "놓을 곳", "전체_s"])
-            w.writerow(row)
+            if not header:
+                w.writerow(fields)
+            w.writerow(row[:len(header or fields)])
 
     def go_home(self, body: dict) -> dict:
         _confirmed(body)
@@ -326,11 +482,13 @@ class App:
 
     def twin(self, _body: dict) -> dict:
         """작업 범위, 로봇(촬영 대기 자세)과 그리퍼, 카메라와 찍은 사진, 물체, 경로, 놓을 곳을 베이스 좌표(mm)로. 파일만 읽고 로봇에 접속하지 않는다."""
+        assets = self.frame_assets
         to_base = _load(self.root / "D6" / "2_to_base.py", "to_base_twin")
         _, limits = self._robot()
         notes, camera, objects, box = [], None, [], None
         d5 = self.root / "D5"
-        target = _read_json(self.target_path or d5 / "target.json")
+        mask = self._pixels("mask", assets, cv2.IMREAD_GRAYSCALE)
+        target = _read_json(self.target_path or d5 / "target.json") if assets is None or mask is not None else None
         try:
             t, _ = to_base.load_extrinsic(self.root / "D6" / "T_base_cam.json")
             k = to_base.load_intrinsics(self.root / "D6" / "intrinsics.json")
@@ -340,8 +498,9 @@ class App:
                 "aspect": round(k["cx"] / k["cy"], 3),
                 "on_wrist": (_read_json(self.root / "D6" / "T_base_cam.json") or {}).get("setup") == "eye_in_hand",  # 손목 카메라는 로봇과 함께 움직인다
             }
-            objects = twin_objects(d5 / "objects.csv", k, t, (target["u"], target["v"]) if target else None)
-            box = self._target_box(objects, target, k, t)
+            if assets is None or target is not None:
+                objects = twin_objects(d5 / "objects.csv", k, t, (target["u"], target["v"]) if target else None)
+            box = self._target_box(objects, target, k, t, mask)
             names = readiness._class_names(self.root) or {}  # objects.csv의 class는 번호다. torch가 없으면 번호 그대로
             for o in objects:
                 o["class"] = names.get(int(o["class"]), o["class"]) if o["class"].isdigit() else o["class"]
@@ -361,24 +520,29 @@ class App:
             notes.append(why)
         grasp = self._twin_grasp(box, gripper)
         notes += grasp_view.warnings(grasp) if grasp else []
-        photo = next((name for name in ("target", "scene") if self.image_path(name).exists()), None)  # 검출 결과 사진이 없으면 찍은 사진 그대로
+        photo = next((name for name in ("target", "scene")
+                      if (self.image_path(name).is_file() if assets is None else self.image_path(name) in assets[1])), None)
+        base = _read_json(self.root / "D6" / "base_target.json") if assets is None or target is not None else None
+        fill = photo_fill(self._pixels(photo, assets, cv2.IMREAD_COLOR), mask) if photo else None
+        if assets is not self.frame_assets:
+            raise Reply(BUSY, 409)
         return {
             "ok": True, "real": True, "box": [list(axis) for axis in limits.workspace_mm],
             "home": None if h is None else [h.x_mm, h.y_mm, h.z_mm, *h.rotation_deg], "home_joints": home_joints, "path_joints": path_joints,
-            "camera": camera, "photo": photo, "gripper": gripper, "objects": objects, "base_target": _read_json(self.root / "D6" / "base_target.json"),
-            "photo_fill": photo_fill(self.image_path(photo), self.image_path("mask")) if photo else None,
+            "camera": camera, "photo": photo, "gripper": gripper, "objects": objects, "base_target": base,
+            "photo_fill": fill, "frame_id": assets[0] if assets is not None else None,
             "path": path, "grasp": grasp, "slot": pick_engine._latest.get("slot"), "places": self.places({})["classes"], "notes": notes,
             "grip_at": pick_engine.GRIP_AT, "release_at": pick_engine.RELEASE_AT,  # 경로 재생 때 집고 놓는 경유점 번호
         }
 
-    def _target_box(self, objects: list[dict], target: dict | None, k: dict, t: np.ndarray) -> dict | None:
+    def _target_box(self, objects: list[dict], target: dict | None, k: dict, t: np.ndarray, mask: np.ndarray | None) -> dict | None:
         """목표 물체의 bbox(베이스 좌표). 목표 상자도 이 크기로 그리게 objects에 넣는다. 마스크가 없으면 넓이로 어림한 상자다."""
         found = next((o for o in objects if o["target"]), None)
         if found is None or target is None:
             return None
         base = _read_json(self.root / "D6" / "base_target.json") or {}
         is_round = "yaw_base_deg" in base and base["yaw_base_deg"] is None  # D6가 둥근 물체로 봤다
-        box = grasp_view.target_box(self.image_path("mask"), k, t, target.get("z_top_mm") or target["z_mm"], is_round) or {
+        box = grasp_view.target_box(mask, k, t, target.get("z_top_mm") or target["z_mm"], is_round) or {
             "x_mm": found["x_mm"], "y_mm": found["y_mm"], "long_mm": found["size_mm"] * 1.4, "short_mm": found["size_mm"] * 0.7, "yaw_deg": found["yaw_deg"], "round": is_round,
         }
         found.update({key: box[key] for key in ("x_mm", "y_mm", "yaw_deg", "long_mm", "short_mm", "round")})
@@ -419,13 +583,29 @@ class App:
         files = {"target": folder / "target.png", "scene": folder / "scene_color.png", "mask": folder / "target_mask.png"}
         return files.get(name)
 
+    def _pixels(self, name: str, assets, flags: int) -> np.ndarray | None:
+        path = self.image_path(name)
+        if assets is not None:
+            return assets[1].get(path)
+        return cv2.imdecode(np.fromfile(path, dtype=np.uint8), flags) if path and path.is_file() else None
+
+    def image_bytes(self, name: str, frame_id: str | None) -> bytes | None:
+        path, assets = self.image_path(name), self.frame_assets
+        if frame_id and (assets is None or assets[0] != frame_id):
+            return None
+        if assets is not None:
+            job = assets[2].get(path)
+            return job.result() if job else None
+        return path.read_bytes() if path and path.is_file() else None
+
 
 GET_ROUTES = {
     "/api/state": App.state, "/api/link": App.link, "/api/readiness": App.check, "/api/places": App.places,
     "/api/twin": App.twin, "/api/twin/robot": App.twin_robot,
 }
 POST_ROUTES = {
-    "/api/prepare": App.prepare, "/api/execute": App.execute, "/api/home/go": App.go_home,
+    "/api/camera/check": App.check_camera, "/api/prepare": App.prepare,
+    "/api/execute": App.execute, "/api/home/go": App.go_home,
     "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot,
 }
 
@@ -490,22 +670,26 @@ class Handler(SimpleHTTPRequestHandler):
         if not self._local_host():
             self._send(403, {"ok": False, "reason": "이 컴퓨터의 주소(127.0.0.1)로만 열 수 있습니다."})
             return
-        path = urlparse(self.path).path
+        url = urlparse(self.path)
+        path = url.path
         if path in GET_ROUTES:
             self._call(GET_ROUTES[path], {}, locked=False)
         elif path.startswith("/api/image/"):
-            self._image(path.rsplit("/", 1)[-1])
+            self._image(path.rsplit("/", 1)[-1], parse_qs(url.query).get("frame", [None])[0])
         elif path.startswith("/api/"):
             self._send(404, {"ok": False, "reason": "없는 주소입니다."})
         else:
             super().do_GET()
 
-    def _image(self, name: str) -> None:
-        path = self.app.image_path(name)
-        if path is None or not path.exists():
+    def _image(self, name: str, frame_id: str | None) -> None:
+        try:
+            data = self.app.image_bytes(name, frame_id)
+        except (ValueError, OSError) as error:
+            self._send(500, {"ok": False, "reason": f"그림을 읽지 못했습니다: {error}"})
+            return
+        if data is None:
             self._send(404, {"ok": False, "reason": "그림이 아직 없습니다."})
             return
-        data = path.read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", "image/png")
         self.send_header("Cache-Control", "no-store")
@@ -541,7 +725,9 @@ class Handler(SimpleHTTPRequestHandler):
 
 def make_server(app: App) -> ThreadingHTTPServer:
     handler = type("BoundHandler", (Handler,), {"app": app})
-    return ThreadingHTTPServer((HOST, PORT), handler)
+    server = ThreadingHTTPServer((HOST, PORT), handler)
+    server.daemon_threads = False  # 종료 때 요청이 끝난 다음 카메라와 저장 작업을 정리한다.
+    return server
 
 
 def main() -> None:
@@ -549,7 +735,8 @@ def main() -> None:
         sys.stdout.reconfigure(encoding="utf-8")
     if sys.argv[1:] != ["real"]:
         raise SystemExit("python 9_app.py real로 실행하세요. 실제 로봇에 연결하는 앱입니다.")
-    server = make_server(App(ROOT))
+    app = App(ROOT)
+    server = make_server(app)
     url = f"http://{HOST}:{server.server_address[1]}/"
     print(f"D9 시연 앱 — 실제 장비 모드: {url}  (끝내려면 이 창에서 Ctrl+C)")
     webbrowser.open(url)
@@ -559,6 +746,7 @@ def main() -> None:
         print("앱을 끝냈습니다.")
     finally:
         server.server_close()
+        app.close()
 
 
 if __name__ == "__main__":

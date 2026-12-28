@@ -48,8 +48,8 @@ p { margin: 0; }
   padding: 0.75rem 1.5rem;
   background: var(--shell); color: var(--shell-ink);
 }
-.bar-title { display: flex; align-items: center; gap: 0.75rem; }
-.bar h1 { font-size: 1.25rem; font-weight: 700; }
+.bar-title { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+.bar h1 { font-size: 1.45rem; font-weight: 700; }
 .mode { padding: 0.15rem 0.6rem; border: 1.5px solid currentColor; border-radius: 999px; font-size: 0.9rem; font-weight: 600; }
 .mode.real { background: #fff4d6; color: #5c3b00; border-color: #fff4d6; }
 .bar-summary { font-weight: 600; }
@@ -67,6 +67,8 @@ p { margin: 0; }
 @media (min-width: 961px) { .checks { position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow-y: auto; } }
 .checks-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.25rem; }
 .hint { color: var(--ink-2); font-size: 0.95rem; }
+.camera-check { margin-top: 0.75rem; overflow-wrap: anywhere; }
+.camera-check .hint { display: block; }
 .check-list { list-style: none; margin: 0.75rem 0 0; padding: 0; display: grid; gap: 0.4rem; }
 .check { border: 1px solid var(--line); border-radius: 6px; }
 .check summary {
@@ -111,6 +113,7 @@ code { font-family: Consolas, "Cascadia Mono", monospace; font-size: 0.92em; bac
 .panel { min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.25rem; }
 .panel > h2 { margin-bottom: 0.75rem; }
 .lead { font-size: 1.05rem; margin-bottom: 0.5rem; }
+.run-timing { margin-bottom: 0.75rem; font-variant-numeric: tabular-nums; }
 
 /* ---------- 단계 줄: 파이프라인 한 줄 ---------- */
 .stages { list-style: none; margin: 0 0 1.25rem; padding: 0; display: grid; grid-template-columns: repeat(5, 1fr); counter-reset: stage; }

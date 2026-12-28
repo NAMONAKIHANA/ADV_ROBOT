@@ -22,6 +22,7 @@
 import dataclasses
 import json
 import math
+import time
 from pathlib import Path
 
 import cv2
@@ -201,7 +202,11 @@ def draw_view(points: np.ndarray, in_target: np.ndarray, x_mm: float, y_mm: floa
     return np.vstack([head, img])
 
 
-def check(code_dir: Path, x_mm: float, y_mm: float, grip_z_mm: float, jaw0_deg: float, open_d: float | None, thick: float | None, width: float | None, closed_d: float | None) -> str:
+def check(
+    code_dir: Path, x_mm: float, y_mm: float, grip_z_mm: float, jaw0_deg: float,
+    open_d: float | None, thick: float | None, width: float | None, closed_d: float | None,
+    *, scene=None, save_image=None, timings=None,
+) -> str:
     """세 턱 자리가 비었고 세 턱 모두 닫히면서 목표 물체에 먼저 닿으면 화면에 낼 한 줄을 돌려주고, 아니면 SystemExit.
 
     open_d, thick, width, closed_d는 gripper_io.py의 JAW_OPEN_DIAMETER_MM, JAW_THICK_MM, JAW_WIDTH_MM, JAW_CLOSED_DIAMETER_MM이다.
@@ -209,12 +214,25 @@ def check(code_dir: Path, x_mm: float, y_mm: float, grip_z_mm: float, jaw0_deg: 
     어느 쪽이든 위에서 본 그림을 code_dir/D8/captures/grasp_check.png에 남긴다."""
     if open_d is None or thick is None or width is None or closed_d is None:
         raise SystemExit("집기 전 검사: gripper_io.py의 JAW_OPEN_DIAMETER_MM, JAW_THICK_MM, JAW_WIDTH_MM, JAW_CLOSED_DIAMETER_MM 중 빈 값이 있습니다. 그리퍼 턱을 재서 넣으세요.")
-    points, in_target = scene_points(code_dir)
+    began = time.perf_counter_ns()
+    points, in_target = scene_points(code_dir) if scene is None else scene
+    if timings is not None:
+        timings["grasp_points"] = time.perf_counter_ns() - began
+    began = time.perf_counter_ns()
     found = blocked_jaws(points, in_target, x_mm, y_mm, grip_z_mm, jaw0_deg, open_d, thick, width)
     paths = blocked_paths(points, in_target, x_mm, y_mm, grip_z_mm, jaw0_deg, open_d, width, closed_d)
+    if timings is not None:
+        timings["grasp_check"] = time.perf_counter_ns() - began
     view = code_dir / "D8" / "captures" / "grasp_check.png"
-    view.parent.mkdir(parents=True, exist_ok=True)
-    cv2.imencode(".png", draw_view(points, in_target, x_mm, y_mm, grip_z_mm, jaw0_deg, open_d, thick, width, found, closed_d, paths))[1].tofile(view)  # cv2.imwrite는 한글이 든 경로에 못 쓴다
+    began = time.perf_counter_ns()
+    image = draw_view(points, in_target, x_mm, y_mm, grip_z_mm, jaw0_deg, open_d, thick, width, found, closed_d, paths)
+    if timings is not None:
+        timings["grasp_render"] = time.perf_counter_ns() - began
+    if save_image is None:
+        view.parent.mkdir(parents=True, exist_ok=True)
+        cv2.imencode(".png", image)[1].tofile(view)  # cv2.imwrite는 한글이 든 경로에 못 쓴다
+    else:
+        save_image(view, image)
     where = "위에서 본 그림: D8/captures/grasp_check.png"
     if found or paths:
         raise SystemExit(
