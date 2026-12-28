@@ -5,6 +5,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/OrbitControls.js";
 import { createGizmoController } from "./twin/gizmo.js";
+import { initOperatorUI } from "./twin/operator_ui.js";
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);  // 로봇 베이스처럼 Z가 위
 
@@ -1903,4 +1904,5 @@ export const twinScene = {
 };
 
 window.twinScene = twinScene;
+initOperatorUI(twinScene);
 reload({ resetView: true });
