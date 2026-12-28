@@ -40,8 +40,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent  # code/ 폴더. D6, D7, D8, D9가 이 아래에 있다. 시험에서는 root 인자로 바꾼다
 GRIP_AT = 2  # 이 경유점에 도착하면 그리퍼를 닫는다 (집는 높이). D8 1_pick_place.py와 같다
 RELEASE_AT = 5  # 이 경유점에 도착하면 그리퍼를 연다 (놓는 높이)
-FREE_MM_S = 100.0
-CARRY_MM_S = 100.0
+FREE_MM_S = 150.0
+CARRY_MM_S = 150.0
 NEAR_MM = 30.0
 GRIPPER_TEXT = {GRIP_AT: "닫기(집기)", RELEASE_AT: "열기(놓기)"}
 LOG_HEADER = [
