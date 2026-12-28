@@ -201,6 +201,7 @@ export function initOperatorUI(twinScene) {
     real: document.body.classList.contains("real"),
     toolMode: "pick_place",
     editingFromDetour: false,
+    detourSeededVia: false,
     autoSelectedForLoop: false,
     gripperAction: "keep",
     selectedObject: null,
@@ -340,6 +341,26 @@ export function initOperatorUI(twinScene) {
     }
   }
 
+  function clearViaPointsState() {
+    ui.viaPoints = [];
+    ui.editingFromDetour = false;
+    ui.detourSeededVia = false;
+    twinScene.setViaPoints([]);
+    updateViaBar();
+  }
+
+  function ensureAutoSelectedForLoop() {
+    if (ui.loopMode !== "auto_remaining") return;
+    const objects = twinScene.getData()?.objects || [];
+    if (!objects.length) return;
+    const stillExists = ui.selectedObject && objects.some((o) => String(o.id) === String(ui.selectedObject.id));
+    if (!stillExists) {
+      ui.selectedObject = objects[0];
+      ui.autoSelectedForLoop = true;
+      twinScene.setSelectedObjectId(objects[0].id);
+    }
+  }
+
   function setLoopMode(mode) {
     const next = mode === "auto_remaining" ? "auto_remaining" : "fixed_sequence";
     ui.loopMode = next;
@@ -353,13 +374,9 @@ export function initOperatorUI(twinScene) {
     if (dom.autoPanel) dom.autoPanel.hidden = next !== "auto_remaining";
 
     // 자동 감지 탭에서 곧바로 바닥/장애물 윗면을 클릭해 목적지를 정할 수 있게 기본 물체를 내부 선택한다.
-    if (next === "auto_remaining" && !ui.selectedObject) {
-      const firstObj = twinScene.getData()?.objects?.[0] || null;
-      if (firstObj) {
-        ui.selectedObject = firstObj;
-        ui.autoSelectedForLoop = true;
-        twinScene.setSelectedObjectId(firstObj.id);
-      }
+    if (next === "auto_remaining") {
+      if (ui.detourSeededVia) clearViaPointsState();
+      ensureAutoSelectedForLoop();
     } else if (next === "fixed_sequence" && ui.autoSelectedForLoop) {
       ui.selectedObject = null;
       ui.autoSelectedForLoop = false;
@@ -649,7 +666,7 @@ export function initOperatorUI(twinScene) {
         ui.pausedReason = "";
         ui.overridePlanToken = null;
         ui.lastRenderedPendingToken = null;
-        ui.editingFromDetour = false;
+        clearViaPointsState();
         updateCollisionCard(null);
         twinScene.clearDraftPlan();
         ui.runState = "running";
@@ -680,7 +697,7 @@ export function initOperatorUI(twinScene) {
           twinScene.showNotice("fail", res?.reason || "작업을 시작하지 못했습니다.");
           return;
         }
-        ui.editingFromDetour = false;
+        clearViaPointsState();
         ui.overridePlanToken = null;
         updateCollisionCard(null);
         twinScene.clearDraftPlan();
@@ -700,6 +717,7 @@ export function initOperatorUI(twinScene) {
     const seeded = extractEditableViaPoints(ui.draftPlan);
     ui.viaPoints = seeded;
     ui.editingFromDetour = true;
+    ui.detourSeededVia = true;
     twinScene.setViaPoints(seeded);
     setToolMode("via_point", { keepDetourHint: true });
     twinScene.showNotice("info", VIA_EDIT_HINT);
@@ -721,10 +739,7 @@ export function initOperatorUI(twinScene) {
       twinScene.showNotice("warn", "작업 정지를 요청했습니다.");
       startPolling();
     } else {
-      ui.viaPoints = [];
-      ui.editingFromDetour = false;
-      twinScene.setViaPoints([]);
-      updateViaBar();
+      clearViaPointsState();
       clearDraftState();
       setToolMode("pick_place");
       twinScene.showNotice("info", "현재 경로를 취소했습니다.");
@@ -1155,10 +1170,7 @@ export function initOperatorUI(twinScene) {
         ui.pausedReason = pending.reason || st.message || "";
         ui.overridePlanToken = null;
         ui.draftPlan = pending.plan || null;
-        ui.viaPoints = [];
-        ui.editingFromDetour = false;
-        twinScene.setViaPoints([]);
-        updateViaBar();
+        clearViaPointsState();
         if (pending.plan) {
           twinScene.setDraftPlan(pending.plan, { showFloatingActions: true });
         }
@@ -1183,7 +1195,15 @@ export function initOperatorUI(twinScene) {
 
     const wasActive = prevState === "running" || prevState === "paused_for_confirm";
     if (wasActive && ["done", "stopped", "error"].includes(st.state)) {
+      updateCollisionCard(null);
+      ui.draftPlan = null;
+      clearViaPointsState();
+      twinScene.clearDraftPlan();
       if (st.state === "done") {
+        ui.activeTask = null;
+        ui.selectedObject = null;
+        ui.autoSelectedForLoop = false;
+        twinScene.setSelectedObjectId(null);
         setStatusPill("ok", "작업 완료");
         twinScene.showNotice("ok", st.message || "작업을 완료했습니다.");
       } else if (st.state === "stopped") {
@@ -1193,18 +1213,8 @@ export function initOperatorUI(twinScene) {
         setStatusPill("fail", "실행 오류");
         twinScene.showNotice("fail", st.error || st.message || "실행 중 오류가 발생했습니다.");
       }
-      updateCollisionCard(null);
-      ui.draftPlan = null;
-      if (st.state === "done") {
-        ui.activeTask = null;
-        ui.selectedObject = null;
-        ui.autoSelectedForLoop = false;
-        ui.viaPoints = [];
-        twinScene.setSelectedObjectId(null);
-        twinScene.setViaPoints([]);
-        updateViaBar();
-      }
       await twinScene.reload();
+      if (st.state === "done") ensureAutoSelectedForLoop();
     }
     refreshControls();
   }
@@ -1244,6 +1254,7 @@ export function initOperatorUI(twinScene) {
         arm_in_view_warning: res.arm_in_view_warning,
         camera_setup: res.camera_setup,
       });
+      ensureAutoSelectedForLoop();
       renderObstacleList();
       if (res.arm_in_view_warning) {
         twinScene.showNotice("warn", "장면을 다시 인식했습니다. 로봇 팔이 작업대 안에 있어 가림이 생길 수 있습니다.");
@@ -1277,20 +1288,19 @@ export function initOperatorUI(twinScene) {
         return;
       }
       ui.selectedObject = null;
+      ui.autoSelectedForLoop = false;
       ui.directTarget = null;
-      ui.viaPoints = [];
-      ui.editingFromDetour = false;
       ui.activeTask = null;
       ui.draftPlan = null;
       ui.autoDest = null;
       if (dom.autoDestLabel) dom.autoDestLabel.textContent = "놓을 위치를 3D에서 클릭하세요";
       twinScene.setSelectedObjectId(null);
       twinScene.setDirectTargetMarker(null);
-      twinScene.setViaPoints([]);
+      clearViaPointsState();
       twinScene.clearDraftPlan();
-      updateViaBar();
       updateCollisionCard(null);
       await twinScene.reload({ resetView: true });
+      ensureAutoSelectedForLoop();
       twinScene.showNotice("ok", "시뮬레이션 장면을 처음 상태로 되돌렸습니다.");
     } finally {
       ui.requestBusy = false;
@@ -1306,6 +1316,7 @@ export function initOperatorUI(twinScene) {
       ui.obstacles = Array.isArray(d.obstacles) ? d.obstacles : [];
       ui.macros = Array.isArray(d.macros) ? d.macros : [];
       syncModeVisibility();
+      ensureAutoSelectedForLoop();
       renderObstacleList();
       renderMacroSelect();
       renderRepeatControls();
@@ -1322,7 +1333,7 @@ export function initOperatorUI(twinScene) {
       if (!obj) return;
       ui.selectedObject = obj;
       ui.autoSelectedForLoop = false;
-      ui.editingFromDetour = false;
+      clearViaPointsState();
       if (ui.loopMode === "auto_remaining") {
         updateGuideText();
         twinScene.showNotice("info", "자동 감지 적재 위치(바닥 또는 장애물 윗면)를 클릭하세요.");
@@ -1370,6 +1381,7 @@ export function initOperatorUI(twinScene) {
 
     onDirectTarget: async (pos) => {
       if (!pos) return;
+      if (ui.detourSeededVia) clearViaPointsState();
       ui.directTarget = normalizeViaPoint(pos);
       twinScene.setDirectTargetMarker(ui.directTarget);
       await planTask({
@@ -1420,10 +1432,7 @@ export function initOperatorUI(twinScene) {
 
   dom.viaClearBtn?.addEventListener("click", async () => {
     const wasEditing = ui.editingFromDetour || ui.viaPoints.length > 0;
-    ui.viaPoints = [];
-    ui.editingFromDetour = false;
-    twinScene.setViaPoints([]);
-    updateViaBar();
+    clearViaPointsState();
     updateGuideText();
     await replanActiveTask(wasEditing);
   });
