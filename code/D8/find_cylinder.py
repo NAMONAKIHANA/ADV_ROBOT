@@ -37,6 +37,7 @@ INTRINSICS, EXTRINSIC, BASE = D6 / "intrinsics.json", D6 / "T_base_cam.json", D6
 EDGE_PX = 11
 HOME_GAP_MM = 1.0
 HOME_GAP_DEG = 0.5
+_last: dict = {}
 
 
 def write_image(path: Path, image: np.ndarray) -> None:
@@ -156,6 +157,14 @@ def object_row(no: int, name: str, found: dict, mask: np.ndarray, depth: np.ndar
 
 
 def find() -> tuple[str, dict, np.ndarray, np.ndarray, list[tuple[str, dict, np.ndarray]]]:
+    stamp = [path.stat().st_mtime_ns if path.exists() else 0 for path in (DEPTH, INTRINSICS, EXTRINSIC, PLACE)]
+    if _last.get("stamp") != stamp:
+        _last.clear()
+        _last.update(result=find_new(), stamp=stamp)
+    return _last["result"]
+
+
+def find_new() -> tuple[str, dict, np.ndarray, np.ndarray, list[tuple[str, dict, np.ndarray]]]:
     k, t = read_real_json(INTRINSICS), np.array(read_real_json(EXTRINSIC)["T_base_cam"], dtype=float)
     depth = read_image(DEPTH)
     try:
@@ -228,6 +237,16 @@ def base() -> None:
     }
     write_json(BASE, result)
     print(f"베이스 좌표: X {result['x_mm']}  Y {result['y_mm']}  윗면 Z {result['z_mm']}  작업대 Z {result['table_z_mm']}  높이 {result['height_mm']} mm")
+
+
+def run_step(name: str) -> str:
+    try:
+        {"촬영": capture, "검출": detect, "좌표변환": base}[name]()
+    except SystemExit as error:
+        return str(error)
+    except (robot_io.SafetyError, OSError) as error:
+        return f"멈춤: {error}"
+    return ""
 
 
 def main() -> None:

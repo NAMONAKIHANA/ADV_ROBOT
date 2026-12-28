@@ -123,6 +123,7 @@ class App:
         self.moved = 0
         self.target_path: Path | None = None
         self.run_all = _load(self.root / "D8" / "2_run_all.py", "_d9_app_run_all")
+        self.finder = _load(self.root / "D8" / "find_cylinder.py", "_d9_app_finder") if self.run_all.FIND_BY_HEIGHT else None
         self.demo = datetime.now().strftime("%Y-%m-%d %H:%M")  # 앱을 켠 시각이 시연 하나의 이름이다
         self.demo_runs = 0
         self.stage_s: dict[str, float] = {}
@@ -167,13 +168,13 @@ class App:
         return f"로봇이 촬영 대기 자세가 아닙니다(관절 차이 최대 {diff:.1f}°, 허용 {robot_io.HOME_TOL_DEG}°). 「촬영 대기 자세로 보내기」를 누르세요."
 
     def _run_stages(self) -> tuple[list[dict], dict | None]:
-        """촬영·검출·좌표변환을 D8 2_run_all.py의 run_stage로 돌린다. (단계 결과, 멈췄으면 그 결과)."""
+        """촬영·검출·좌표변환을 D8 find_cylinder.py로 앱 안에서 돌린다(높이로 찾지 않으면 run_stage). (단계 결과, 멈췄으면 그 결과)."""
         done: list[dict] = []
         for name, folder, args, outs in self._stages():
             if name == "검출":
                 self.target_path = outs[0]
             start = time.monotonic()
-            reason = self.run_all.run_stage(folder, args, outs)
+            reason = self.finder.run_step(name) if self.finder else self.run_all.run_stage(folder, args, outs)
             done.append({"name": name, "ok": not reason, "reason": reason, "seconds": round(time.monotonic() - start, 1)})
             if reason:
                 return done, done[-1]
