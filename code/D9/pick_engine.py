@@ -40,7 +40,9 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent  # code/ 폴더. D6, D7, D8, D9가 이 아래에 있다. 시험에서는 root 인자로 바꾼다
 GRIP_AT = 2  # 이 경유점에 도착하면 그리퍼를 닫는다 (집는 높이). D8 1_pick_place.py와 같다
 RELEASE_AT = 5  # 이 경유점에 도착하면 그리퍼를 연다 (놓는 높이)
-FREE_MM_S = 40.0
+FREE_MM_S = 80.0
+CARRY_MM_S = 50.0
+NEAR_MM = 30.0
 GRIPPER_TEXT = {GRIP_AT: "닫기(집기)", RELEASE_AT: "열기(놓기)"}
 LOG_HEADER = [
     "time", "mode", "class", "slot", "object_x_mm", "object_y_mm", "raw_x_mm", "raw_y_mm", "offset_dx_mm", "offset_dy_mm",
@@ -391,8 +393,16 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
         _check_reach(root, real, move_path, limits, path)
         if real:
             _grasp_check(root, move_path, raw, path)
-            path = [(*path[0][:2], FREE_MM_S), *path[1:]]
+            path = [(step, pose, CARRY_MM_S if GRIP_AT < n <= RELEASE_AT else FREE_MM_S) for n, (step, pose, _) in enumerate(path, 1)]
         rows = _rows(move_path, path)
+        if real:
+            for n in range(2, len(path) + 1):
+                before = path[n - 2][1]
+                seconds = 0.0
+                for pose, speed in _legs(n, before, path[n - 1][1], path[n - 1][2], limits.speed_max_mm_s):
+                    seconds += math.dist((before.x_mm, before.y_mm, before.z_mm), (pose.x_mm, pose.y_mm, pose.z_mm)) / speed
+                    before = pose
+                rows[n - 1]["expected_s"] = round(seconds, 1)
         grip = {"grip_rz_deg": round(path[0][1].rotation_deg[2], 1)}
     token = secrets.token_hex(4)
     _latest.clear()
@@ -432,6 +442,14 @@ class _Run:
         self.error: str | None = None
 
 
+def _legs(n: int, before, pose, speed: float, near_speed: float) -> list[tuple]:
+    if n in (GRIP_AT, RELEASE_AT) and before.z_mm > pose.z_mm + NEAR_MM:
+        return [(dataclasses.replace(pose, z_mm=pose.z_mm + NEAR_MM), speed), (pose, near_speed)]
+    if n in (GRIP_AT + 1, RELEASE_AT + 1) and pose.z_mm > before.z_mm + NEAR_MM:
+        return [(dataclasses.replace(before, z_mm=before.z_mm + NEAR_MM), near_speed), (pose, speed)]
+    return [(pose, speed)]
+
+
 def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run) -> None:
     """D8 1_pick_place.py와 같은 순서: 접속, 그리퍼 접속, 홈 확인, 그리퍼 열기, 경유점 6개, 홈 복귀. Enter 확인은 화면에서 이미 받았다."""
     move_path, gripper_io = mods
@@ -453,7 +471,9 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run) 
         for n, (name, pose, speed) in enumerate(path, 1):
             run.where = f"경유점 {n}({name})로 가는 중"
             start = time.monotonic()
-            robot_io.move_to(robot, free if n == 1 else limits, pose, speed, xy_free=n >= move_path.PLACE_FROM)
+            legs = _legs(n, path[n - 2][1], pose, speed, limits.speed_max_mm_s) if real and n > 1 else [(pose, speed)]
+            for target, leg_speed in legs:
+                robot_io.move_to(robot, free, target, leg_speed, xy_free=n >= move_path.PLACE_FROM)
             run.legs.append(time.monotonic() - start)
             if n in steps:
                 switch, after = steps[n]
