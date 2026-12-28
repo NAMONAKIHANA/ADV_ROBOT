@@ -754,6 +754,69 @@ class TestTwinPlanner(unittest.TestCase):
             self.assertTrue(chk["ok"], chk)
             q_cur = chk["end_joints"]
 
+    def test_landing_footprint_checks_long_axis_rotation_and_circle_top(self) -> None:
+        import twin_planner as tp
+
+        rect = {
+            "id": "rect_1",
+            "class": "직사각",
+            "long_mm": 80.0,
+            "short_mm": 30.0,
+            "size_mm": 49.0,
+            "height_mm": 40.0,
+            "yaw_deg": 0.0,
+            "round": False,
+        }
+        small_plat = _make_obs("plat_40", 200.0, -220.0, 40.0, 40.0, 50.0)
+        wide_plat = _make_obs("plat_120", 200.0, -220.0, 120.0, 120.0, 50.0)
+        narrow_y_plat = _make_obs("plat_100x60", 200.0, -220.0, 100.0, 60.0, 50.0)
+        cyl_80 = _make_obs("cyl_80", 200.0, -220.0, 80.0, 80.0, 50.0, kind="cylinder")
+        cyl_90 = _make_obs("cyl_90", 200.0, -220.0, 90.0, 90.0, 50.0, kind="cylinder")
+
+        # 80x30 centered on 40x40 overhangs 20 mm each side -> blocked
+        self.assertIn("안착 면적", tp._check_landing_footprint(rect, 200.0, -220.0, small_plat))
+        # 80x30 at x=240 on 120x120 centered at x=200 overhangs 20 mm past +X edge -> blocked
+        self.assertIn("안착 면적", tp._check_landing_footprint(rect, 240.0, -220.0, wide_plat))
+        # 80x30 centered on 120x120 -> fits cleanly
+        self.assertEqual(tp._check_landing_footprint(rect, 200.0, -220.0, wide_plat), "")
+        # Unaligned rectangle (yaw 90 deg) on 100x60 box overhangs +/-40 past +/-30 -> blocked
+        rect_rot = {**rect, "yaw_deg": 90.0}
+        self.assertIn("안착 면적", tp._check_landing_footprint(rect_rot, 200.0, -220.0, narrow_y_plat))
+        # 80x30 aligned on 100x60 box -> fits cleanly
+        self.assertEqual(tp._check_landing_footprint(rect, 200.0, -220.0, narrow_y_plat), "")
+        # 80x30 on diameter-80 circle has corner radius 42.72 > 40 + 1 -> blocked
+        self.assertIn("안착 면적", tp._check_landing_footprint(rect, 200.0, -220.0, cyl_80))
+        # 80x30 centered on diameter-90 circle -> fits cleanly; shifted off-center -> blocked
+        self.assertEqual(tp._check_landing_footprint(rect, 200.0, -220.0, cyl_90), "")
+        self.assertIn("안착 면적", tp._check_landing_footprint(rect, 207.0, -220.0, cyl_90))
+
+    def test_string_pull_xy_respects_blocked_zones(self) -> None:
+        import twin_planner as tp
+
+        (x_lo, x_hi), (y_lo, y_hi), _ = self.limits.workspace_mm
+        xs = tp._grid_axis(x_lo, x_hi, tp.GRID_STEP_MM)
+        ys = tp._grid_axis(y_lo, y_hi, tp.GRID_STEP_MM)
+        blocked_zones = [(200.0, -250.0, 30.0)]
+
+        occ = tp._xy_occupancy(xs, ys, 140.0, [], 25.5, 23.0, 172.0, {}, blocked_zones)
+        start_ix = int(np.argmin(np.abs(xs - 150.0)))
+        start_iy = int(np.argmin(np.abs(ys - (-246.15))))
+        goal_ix = int(np.argmin(np.abs(xs - 255.0)))
+        goal_iy = int(np.argmin(np.abs(ys - (-246.15))))
+        grid_path = tp._astar_2d(occ, xs, ys, (start_iy, start_ix), (goal_iy, goal_ix))
+        self.assertIsNotNone(grid_path)
+        self.assertGreater(len(grid_path), 2)
+
+        raw_xy = [(float(xs[ix]), float(ys[iy])) for iy, ix in grid_path]
+        self.assertFalse(tp._xy_segment_clear(raw_xy[0], raw_xy[-1], 140.0, [], 25.5, 23.0, 172.0, {}, blocked_zones))
+        simp_xy = tp._string_pull_xy(raw_xy, 140.0, [], 25.5, 23.0, 172.0, {}, blocked_zones)
+        self.assertGreater(len(simp_xy), 2)
+
+        center = np.array([200.0, -250.0], dtype=float)
+        for p0, p1 in zip(simp_xy, simp_xy[1:]):
+            dist = tp._point_to_segment_dist_2d(center, np.array(p0, dtype=float), np.array(p1, dtype=float))
+            self.assertGreater(dist, 30.0 - 1e-6, f"segment {p0}->{p1} cuts through blocked zone (dist={dist:.2f})")
+
 
 if __name__ == "__main__":
     unittest.main()

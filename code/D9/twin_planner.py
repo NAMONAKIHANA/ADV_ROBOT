@@ -747,7 +747,14 @@ def _xy_segment_clear(
     protrude: float,
     gripper_len: float,
     extra_inflate: dict[str, float],
+    blocked_zones: list[tuple[float, float, float]] | tuple[tuple[float, float, float], ...] = (),
 ) -> bool:
+    if blocked_zones:
+        seg_a = np.array([p0[0], p0[1]], dtype=float)
+        seg_b = np.array([p1[0], p1[1]], dtype=float)
+        for bx, by, br in blocked_zones:
+            if _point_to_segment_dist_2d(np.array([bx, by], dtype=float), seg_a, seg_b) <= float(br) + EPS:
+                return False
     z_lo = z_mm - protrude
     z_hi = z_mm + gripper_len
     a = np.array([p0[0], p0[1], z_mm], dtype=float)
@@ -822,6 +829,7 @@ def _string_pull_xy(
     protrude: float,
     gripper_len: float,
     extra_inflate: dict[str, float],
+    blocked_zones: list[tuple[float, float, float]] | tuple[tuple[float, float, float], ...] = (),
 ) -> list[tuple[float, float]]:
     if len(pts) <= 2:
         return list(pts)
@@ -830,7 +838,7 @@ def _string_pull_xy(
     while i < len(pts) - 1:
         best_j = i + 1
         for j in range(len(pts) - 1, i + 1, -1):
-            if _xy_segment_clear(pts[i], pts[j], z_mm, active_obs, tool_r, protrude, gripper_len, extra_inflate):
+            if _xy_segment_clear(pts[i], pts[j], z_mm, active_obs, tool_r, protrude, gripper_len, extra_inflate, blocked_zones):
                 best_j = j
                 break
         out.append(pts[best_j])
@@ -1127,7 +1135,7 @@ def plan_transit(
         raw_xy = [(float(xs[ix]), float(ys[iy])) for iy, ix in grid_path]
         raw_xy[0] = (start_pose.x_mm, start_pose.y_mm)
         raw_xy[-1] = (end_pose.x_mm, end_pose.y_mm)
-        simp_xy = _string_pull_xy(raw_xy, z_cruise, active_obs, tool_r, protrude, gripper_len, extra_inflate)
+        simp_xy = _string_pull_xy(raw_xy, z_cruise, active_obs, tool_r, protrude, gripper_len, extra_inflate, blocked_zones)
         rot = end_pose.rotation_deg
         xy_poses = _dedup_poses(
             [start_pose]
@@ -1377,24 +1385,45 @@ def _blocked_response(
 
 
 def _check_landing_footprint(obj: dict, place_x: float, place_y: float, landing_obs: dict) -> str:
-    obj_long = float(obj.get("long_mm", obj.get("size_mm", 40.0)))
-    obj_short = float(obj.get("short_mm", obj_long))
+    raw_long = float(obj.get("long_mm", obj.get("size_mm", 40.0)))
+    raw_short = float(obj.get("short_mm", raw_long))
+    obj_long, obj_short = max(raw_long, raw_short), min(raw_long, raw_short)
     obs_wx = float(landing_obs["width_x_mm"])
     obs_wy = obs_wx if landing_obs.get("kind") == "cylinder" else float(landing_obs.get("width_y_mm", obs_wx))
-    obs_short = min(obs_wx, obs_wy)
+    obs_short, obs_long = min(obs_wx, obs_wy), max(obs_wx, obs_wy)
     label = landing_obs.get("label") or landing_obs["id"]
     if obs_short + EPS < obj_short:
-        return f"안착 면적 부족: 장애물 '{label}'의 윗면 폭({obs_short:.0f} mm)이 물체 바닥 폭({obj_short:.0f} mm)보다 작습니다."
+        return f"안착 면적 부족: 장애물 '{label}'의 윗면 짧은 변({obs_short:.0f} mm)이 물체 바닥 짧은 변({obj_short:.0f} mm)보다 작습니다."
+    if obs_long + EPS < obj_long:
+        return f"안착 면적 부족: 장애물 '{label}'의 윗면 긴 변({obs_long:.0f} mm)이 물체 바닥 긴 변({obj_long:.0f} mm)보다 작습니다."
 
     cx, cy, _zb, _zt, hx, hy, _hz, yaw_deg, kind = _obs_params(landing_obs)
     lx, ly = _to_local_xy(np.array([place_x - cx]), np.array([place_y - cy]), yaw_deg)
     ax, ay = float(lx[0]), float(ly[0])
-    half_obj = 0.5 * obj_short
-    if kind == "cylinder":
-        if math.hypot(ax, ay) > hx - half_obj + 1.0:
-            return f"안착 면적 부족: 놓을 위치가 장애물 '{label}'의 윗면 가장자리를 벗어납니다."
-    else:
-        if abs(ax) > hx - half_obj + 1.0 or abs(ay) > hy - half_obj + 1.0:
+    is_round = bool(obj.get("round", False))
+    if is_round:
+        half_r = 0.5 * obj_long
+        if kind == "cylinder":
+            if math.hypot(ax, ay) > hx - half_r + 1.0:
+                return f"안착 면적 부족: 놓을 위치가 장애물 '{label}'의 윗면 가장자리를 벗어납니다."
+        else:
+            if abs(ax) > hx - half_r + 1.0 or abs(ay) > hy - half_r + 1.0:
+                return f"안착 면적 부족: 놓을 위치가 장애물 '{label}'의 윗면 가장자리를 벗어납니다."
+        return ""
+
+    # 직사각형 물체: 장애물 로컬 좌표에서 회전을 반영한 네 모서리와 원형 윗면 반경 여유를 모두 확인한다.
+    if kind == "cylinder" and math.hypot(ax, ay) > hx - 0.5 * obj_long + 1.0:
+        return f"안착 면적 부족: 놓을 위치가 장애물 '{label}'의 윗면 가장자리를 벗어납니다."
+    rel_rad = math.radians(float(obj.get("yaw_deg", 0.0)) - yaw_deg)
+    cr, sr = math.cos(rel_rad), math.sin(rel_rad)
+    hl, hs = 0.5 * obj_long, 0.5 * obj_short
+    for sx, sy in ((-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)):
+        px = ax + sx * hl * cr - sy * hs * sr
+        py = ay + sx * hl * sr + sy * hs * cr
+        if kind == "cylinder":
+            if math.hypot(px, py) > hx + 1.0:
+                return f"안착 면적 부족: 놓을 위치가 장애물 '{label}'의 윗면 가장자리를 벗어납니다."
+        elif abs(px) > hx + 1.0 or abs(py) > hy + 1.0:
             return f"안착 면적 부족: 놓을 위치가 장애물 '{label}'의 윗면 가장자리를 벗어납니다."
     return ""
 
