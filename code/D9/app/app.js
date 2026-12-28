@@ -182,7 +182,7 @@ function updateCameraSetupBadge(setup) {
   badge.classList.remove("eye-to-hand", "eye-in-hand");
   if (setup === "eye_to_hand" || setup === "eye_in_hand") {
     badge.textContent = CAMERA_SETUP_LABEL[setup];
-    badge.classList.add(setup);
+    badge.classList.add(setup.replace(/_/g, "-"));
   } else {
     badge.textContent = "카메라 구성 확인 필요";
   }
