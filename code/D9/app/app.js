@@ -291,7 +291,7 @@ function executed(data) {
   if (data.ok) {
     setStage("동작", "ok", "완주");
     $("#moved").textContent = data.moved;
-    notice(box, "ok", `옮겼습니다 (${data.moved}개째)`, `「${data.slot.name}」 자리에 놓았습니다. 다음 물체는 「촬영」을 누르세요.`);
+    notice(box, "ok", `옮겼습니다 (${data.moved}개째)`, `「${data.slot.name}」 자리에 놓고 원위치로 돌아왔습니다. 전체 ${data.total_s}초. 다음 물체는 「촬영」을 누르세요.`);
   } else {
     setStage("동작", "fail", "멈춤");
     notice(box, "fail", "동작이 멈췄습니다", data.reason || "", data.detail || "");

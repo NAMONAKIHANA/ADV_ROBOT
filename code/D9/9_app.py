@@ -126,6 +126,7 @@ class App:
         self.demo = datetime.now().strftime("%Y-%m-%d %H:%M")  # 앱을 켠 시각이 시연 하나의 이름이다
         self.demo_runs = 0
         self.stage_s: dict[str, float] = {}
+        self.prepare_s = 0.0
 
     # ---------- 경로·파일 ----------
 
@@ -183,6 +184,7 @@ class App:
         return ", ".join(r["id"] for r in readiness.run_all(self.root, True) if r["status"] == "fail")
 
     def prepare(self, _body: dict) -> dict:
+        began = time.monotonic()
         pick_engine.discard()  # 새로 찍다가 멈추면 전에 만든 경로가 남아 있지 않게 먼저 버린다
         failed = self._failed_checks()
         if failed:
@@ -196,6 +198,7 @@ class App:
             finished = stopped["name"] == "검출" and "목표 물체(" in stopped["reason"] and "없습니다" in stopped["reason"]
             return {"ok": False, "done": finished, "moved": self.moved, "stage": stopped["name"], "reason": stopped["reason"], "stages": stages}
         p = pick_engine.plan(True, root=self.root)
+        self.prepare_s = time.monotonic() - began
         stages.append({"name": "경로", "ok": p["ok"], "reason": p["reason"], "seconds": 0.0})
         base = _read_json(self.root / "D6" / "base_target.json") or {}
         found = _read_json(self.target_path) if self.target_path else None
@@ -211,6 +214,7 @@ class App:
             raise Reply(f"준비 점검을 통과하지 못한 항목이 있습니다: {failed}. 고친 뒤 경로를 다시 만드세요. 로봇은 움직이지 않았습니다.")
         out = pick_engine.execute(str(body.get("token") or ""), True, self.root)
         if out["reason"] != pick_engine.MISMATCH:  # 확인 번호가 틀려 거절된 요청은 회가 아니다
+            out["total_s"] = round(self.prepare_s + out.get("motion_s", 0.0), 1) if out["completed"] else ""
             self._log_demo(out)
         if out["ok"]:
             self.moved += 1
@@ -224,14 +228,14 @@ class App:
         row = [
             self.demo, self.demo_runs, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "실제 장비", "",
             "완주" if done else f"4단계 {self.run_all.STAGES[3]}", "" if done else out["reason"], *stages, round(sum(out.get("legs_s") or []), 1) if done else "",
-            "기본", *([obj["name"], f"{obj['x_mm']:.1f}", f"{obj['y_mm']:.1f}", f"({spot['x_mm']:.1f}, {spot['y_mm']:.1f})"] if done else [""] * 4),
+            "기본", *([obj["name"], f"{obj['x_mm']:.1f}", f"{obj['y_mm']:.1f}", f"({spot['x_mm']:.1f}, {spot['y_mm']:.1f})"] if done else [""] * 4), out["total_s"],
         ]
         path = self.root / "D9" / "demo_log.csv"
         new = not path.exists()
         with path.open("a", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f)
             if new:
-                w.writerow(["시연", "회", "시각", "모드", "장면", "결과", "멈춘 이유", *(f"{s}_s" for s in self.run_all.STAGES), "변형", "물체", "물체_X_mm", "물체_Y_mm", "놓을 곳"])
+                w.writerow(["시연", "회", "시각", "모드", "장면", "결과", "멈춘 이유", *(f"{s}_s" for s in self.run_all.STAGES), "변형", "물체", "물체_X_mm", "물체_Y_mm", "놓을 곳", "전체_s"])
             w.writerow(row)
 
     def go_home(self, body: dict) -> dict:

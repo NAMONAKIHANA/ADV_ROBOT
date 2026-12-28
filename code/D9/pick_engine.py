@@ -425,6 +425,7 @@ class _Run:
         self.wait_ok = True
         self.done = False
         self.legs: list[float] = []
+        self.total_s = 0.0
         self.error: str | None = None
 
 
@@ -440,6 +441,7 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run) 
         steps = {GRIP_AT: (gripper.grip, True), RELEASE_AT: (gripper.release, False)}
         run.where = "홈 포즈 확인"
         robot_io.require_home(robot, limits)
+        began = time.monotonic()
         run.where, run.do_changing = "시작 전 그리퍼 열기", True
         gripper.release()
         run.do_changing = False
@@ -462,6 +464,7 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run) 
                 run.wait_ok = gripper.settled(gripper_io.GRIP_WAIT_S) and run.wait_ok
         run.where = "홈 포즈로 돌아오는 중"
         robot_io.move_home(robot, limits, xy_free=True)  # 6번(놓을 곳 위)은 작업 범위 X, Y 밖일 수 있다
+        run.total_s = time.monotonic() - began
         run.done = True
     except (robot_io.SafetyError, SystemExit) as e:
         run.error = _stop_message(run, str(e))
@@ -546,7 +549,7 @@ def execute(token: str, real: bool, root: Path | None = None) -> dict:
     if run.started:
         _write_log(p, real, run)
     obj = {"name": p["cls"], "x_mm": p["target"]["x_mm"], "y_mm": p["target"]["y_mm"]}  # 로봇이 가려던 물체 자리(오프셋을 더한 값)
-    return {"ok": run.done, "reason": run.error or "", "completed": run.done, "slot": p["slot"], "legs_s": [round(s, 2) for s in run.legs], "object": obj}
+    return {"ok": run.done, "reason": run.error or "", "completed": run.done, "slot": p["slot"], "legs_s": [round(s, 2) for s in run.legs], "motion_s": round(run.total_s, 1), "object": obj}
 
 
 def erase_object(color: np.ndarray, depth: np.ndarray, floor_depth, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
