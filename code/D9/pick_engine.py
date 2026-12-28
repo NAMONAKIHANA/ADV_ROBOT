@@ -23,6 +23,7 @@
 
 import contextlib
 import csv
+import dataclasses
 import importlib
 import importlib.util
 import json
@@ -39,6 +40,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent  # code/ 폴더. D6, D7, D8, D9가 이 아래에 있다. 시험에서는 root 인자로 바꾼다
 GRIP_AT = 2  # 이 경유점에 도착하면 그리퍼를 닫는다 (집는 높이). D8 1_pick_place.py와 같다
 RELEASE_AT = 5  # 이 경유점에 도착하면 그리퍼를 연다 (놓는 높이)
+FREE_MM_S = 40.0
 GRIPPER_TEXT = {GRIP_AT: "닫기(집기)", RELEASE_AT: "열기(놓기)"}
 LOG_HEADER = [
     "time", "mode", "class", "slot", "object_x_mm", "object_y_mm", "raw_x_mm", "raw_y_mm", "offset_dx_mm", "offset_dy_mm",
@@ -389,6 +391,7 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
         _check_reach(root, real, move_path, limits, path)
         if real:
             _grasp_check(root, move_path, raw, path)
+            path = [(*path[0][:2], FREE_MM_S), *path[1:]]
         rows = _rows(move_path, path)
         grip = {"grip_rz_deg": round(path[0][1].rotation_deg[2], 1)}
     token = secrets.token_hex(4)
@@ -433,6 +436,7 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run) 
     """D8 1_pick_place.py와 같은 순서: 접속, 그리퍼 접속, 홈 확인, 그리퍼 열기, 경유점 6개, 홈 복귀. Enter 확인은 화면에서 이미 받았다."""
     move_path, gripper_io = mods
     robot_io, path, limits = move_path.robot_io, p["path"], p["limits"]
+    free = dataclasses.replace(limits, speed_max_mm_s=FREE_MM_S) if real else limits
     robot = gripper = None
     try:
         robot = robot_io.connect(real, limits)
@@ -449,7 +453,7 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run) 
         for n, (name, pose, speed) in enumerate(path, 1):
             run.where = f"경유점 {n}({name})로 가는 중"
             start = time.monotonic()
-            robot_io.move_to(robot, limits, pose, speed, xy_free=n >= move_path.PLACE_FROM)
+            robot_io.move_to(robot, free if n == 1 else limits, pose, speed, xy_free=n >= move_path.PLACE_FROM)
             run.legs.append(time.monotonic() - start)
             if n in steps:
                 switch, after = steps[n]
@@ -464,7 +468,7 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run) 
                     time.sleep(gripper_io.GRIP_WAIT_S)
                     run.wait_ok = gripper.settled(gripper_io.GRIP_WAIT_S) and run.wait_ok
         run.where = "홈 포즈로 돌아오는 중"
-        robot_io.move_home(robot, limits, xy_free=True)  # 6번(놓을 곳 위)은 작업 범위 X, Y 밖일 수 있다
+        robot_io.move_home(robot, free, xy_free=True)  # 6번(놓을 곳 위)은 작업 범위 X, Y 밖일 수 있다
         run.total_s = time.monotonic() - began
         run.done = True
     except (robot_io.SafetyError, SystemExit) as e:
