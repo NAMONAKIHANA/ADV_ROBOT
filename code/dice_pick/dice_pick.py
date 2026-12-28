@@ -113,6 +113,11 @@ def find_object_mask(depth, intrinsics, t_base_cam):
 def find_all(depth, intrinsics, t_base_cam):
     points, valid = base_points(depth, intrinsics, t_base_cam)
     coef = fit_table(points, valid)
+    found, _, _, _ = find_projected(points, valid, coef)
+    return found
+
+
+def find_projected(points, valid, coef):
     table = points[..., 0] * coef[0] + points[..., 1] * coef[1] + coef[2]
     height = np.nan_to_num(points[..., 2] - table, nan=0.0)
     mask = (valid & (height > 8) & (height < OBJECT_HEIGHT_MM[1] + 10)).astype(np.uint8)
@@ -124,7 +129,7 @@ def find_all(depth, intrinsics, t_base_cam):
             continue
         blob = labels == n
         x, y, w, h = stats[n, :4]
-        if x <= 2 or y <= 2 or x + w >= depth.shape[1] - 2 or y + h >= depth.shape[0] - 2:
+        if x <= 2 or y <= 2 or x + w >= valid.shape[1] - 2 or y + h >= valid.shape[0] - 2:
             continue
         top_height = float(np.percentile(height[blob], 99))
         sides = cv2.minAreaRect(points[blob][:, :2].astype(np.float32))[1]
@@ -149,31 +154,202 @@ def find_all(depth, intrinsics, t_base_cam):
         if not TABLE_RANGE_MM[0] <= target["table_z_mm"] <= TABLE_RANGE_MM[1]:
             raise SafetyError(f"작업대 높이 Z {target['table_z_mm']:.1f} mm가 예상 범위 밖입니다. 보정을 확인하세요.")
         found.append((target, blob))
-    return found
+    return found, height, labels, stats
+
+
+class CameraNotFound(SafetyError):
+    """설정 IP로 연결하지 못했고 검색된 카메라도 없다."""
+
+
+class _CameraReadError(SafetyError):
+    """연결된 카메라에서 촬영이나 내부값 읽기에 실패했다."""
+
+
+def _camera_call(timings, name, call, *args):
+    if timings is None:
+        return call(*args)
+    started = time.perf_counter_ns()
+    try:
+        return call(*args)
+    finally:
+        timings[name] = timings.get(name, 0) + time.perf_counter_ns() - started
+
+
+def _connect_camera(address=None, timings=None):
+    from mecheye.area_scan_3d_camera import Camera
+
+    camera = Camera()
+    if address is not None:
+        status = _camera_call(timings, "camera_connect", camera.connect, *address)
+        if not status.is_ok():
+            raise SafetyError(f"같은 카메라에 다시 연결하지 못했습니다: {status.error_description}")
+        return camera, address
+
+    address = (CAMERA_IP, CAMERA_TIMEOUT_MS)
+    status = _camera_call(timings, "camera_connect", camera.connect, *address)
+    if status.is_ok():
+        return camera, address
+    cameras = _camera_call(timings, "camera_discover", Camera.discover_cameras)
+    if not cameras:
+        raise CameraNotFound(f"검색된 카메라가 없습니다. 전원과 네트워크를 확인하세요. ({status.error_description})")
+    if len(cameras) != 1:
+        raise SafetyError(f"카메라가 {len(cameras)}대 보입니다. 1대일 때만 진행합니다.")
+    address = (cameras[0],)
+    status = _camera_call(timings, "camera_connect", camera.connect, *address)
+    if not status.is_ok():
+        raise SafetyError(f"카메라 연결 실패: {status.error_description}")
+    return camera, address
+
+
+def connect_camera():
+    camera, _ = _connect_camera()
+    return camera
+
+
+def _camera_intrinsics(camera, timings=None):
+    from mecheye.area_scan_3d_camera import CameraIntrinsics
+
+    values = CameraIntrinsics()
+    status = _camera_call(timings, "camera_intrinsics", camera.get_camera_intrinsics, values)
+    if not status.is_ok():
+        raise _CameraReadError(f"카메라 내부값 조회 실패: {status.error_description}")
+    matrix = values.depth.camera_matrix
+    return matrix.fx, matrix.fy, matrix.cx, matrix.cy
+
+
+def _camera_serial(camera, timings):
+    from mecheye.area_scan_3d_camera import CameraInfo
+
+    info = CameraInfo()
+    status = _camera_call(timings, "camera_identity", camera.get_camera_info, info)
+    if not status.is_ok():
+        raise SafetyError(f"카메라 일련번호를 확인하지 못했습니다: {status.error_description}")
+    if not info.serial_number:
+        raise SafetyError("카메라 일련번호가 비어 있습니다.")
+    return info.serial_number
+
+
+def _setting_enum(user_set, parameter):
+    status, value = user_set.get_enum_value(parameter.name)
+    if not status.is_ok():
+        return None
+    choices = (name[6:] for name in vars(parameter) if name.startswith("Value_") and getattr(parameter, name) == value)
+    return next(choices, str(value))
+
+
+def _camera_settings(camera):
+    from mecheye.area_scan_3d_camera import (
+        ProjectorFringeCodingMode, Scanning2DExposureMode, Scanning2DFlashAcquisitionMode, Scanning3DExposureSequence,
+    )
+
+    user_set = camera.current_user_set()
+    status, exposure = user_set.get_float_array_value(Scanning3DExposureSequence.name)
+    exposure_mode = _setting_enum(user_set, Scanning2DExposureMode)
+    settings = {
+        "fringe_coding_mode": _setting_enum(user_set, ProjectorFringeCodingMode),
+        "exposure_3d_ms": list(exposure) if status.is_ok() else None,
+        "exposure_2d_mode": exposure_mode,
+    }
+    if exposure_mode == "Flash":
+        settings["flash_acquisition_mode"] = _setting_enum(user_set, Scanning2DFlashAcquisitionMode)
+    return settings
+
+
+def _copy_frame(frame):
+    color = frame.frame_2d().get_color_image().data().copy()
+    depth = frame.frame_3d().get_depth_map().data().copy()
+    return color, depth
+
+
+def _capture_frame(camera, timings=None):
+    from mecheye.area_scan_3d_camera import Frame2DAnd3D
+
+    frame = Frame2DAnd3D()
+    status = _camera_call(timings, "camera_capture", camera.capture_2d_and_3d, frame)
+    if not status.is_ok():
+        raise _CameraReadError(f"촬영 실패: {status.error_description}")
+    intrinsics = _camera_intrinsics(camera, timings)
+    color, depth = _camera_call(timings, "camera_copy", _copy_frame, frame)
+    return color, depth, intrinsics
 
 
 def capture():
-    from mecheye.area_scan_3d_camera import Camera, CameraIntrinsics, Frame2DAnd3D
-
-    camera = Camera()
-    if not camera.connect(CAMERA_IP, CAMERA_TIMEOUT_MS).is_ok():
-        cameras = Camera.discover_cameras()
-        if len(cameras) != 1:
-            raise SafetyError(f"카메라가 {len(cameras)}대 보입니다. 1대일 때만 진행합니다.")
-        status = camera.connect(cameras[0])
-        if not status.is_ok():
-            raise SafetyError(f"카메라 연결 실패: {status.error_description}")
+    camera = connect_camera()
     try:
-        frame, values = Frame2DAnd3D(), CameraIntrinsics()
-        for status in (camera.capture_2d_and_3d(frame), camera.get_camera_intrinsics(values)):
-            if not status.is_ok():
-                raise SafetyError(f"촬영 실패: {status.error_description}")
-        color = frame.frame_2d().get_color_image().data().copy()
-        depth = frame.frame_3d().get_depth_map().data().copy()
-        m = values.depth.camera_matrix
-        return color, depth, (m.fx, m.fy, m.cx, m.cy)
+        return _capture_frame(camera)
     finally:
         camera.disconnect()
+
+
+class CameraSession:
+    """D9 요청 잠금 안에서 쓰는 촬영용 연결이다."""
+
+    def __init__(self):
+        self._camera = None
+        self._address = None
+        self._serial = None
+        self.settings = {}
+
+    def _open(self, timings=None):
+        camera, address = _connect_camera(self._address, timings)
+        try:
+            serial = _camera_serial(camera, timings)
+            if self._serial is not None and serial != self._serial:
+                raise SafetyError("다시 연결한 카메라의 일련번호가 다릅니다. 보정한 카메라를 확인하세요.")
+        except Exception:
+            _camera_call(timings, "camera_disconnect", camera.disconnect)
+            raise
+        self._camera, self._address, self._serial = camera, address, serial
+
+    def capture(self, timings):
+        self.settings = {}
+        for attempt in range(2):
+            if self._camera is None:
+                self._open(timings)
+            try:
+                settings = _camera_call(timings, "camera_settings", _camera_settings, self._camera)
+            except (ImportError, AttributeError, OSError, RuntimeError) as error:
+                settings = {"read_error": str(error)}
+            frame_timings = {}
+            try:
+                result = _capture_frame(self._camera, frame_timings)
+            except (_CameraReadError, OSError, RuntimeError):
+                for name, elapsed in frame_timings.items():
+                    failed = f"{name}_failed"
+                    timings[failed] = timings.get(failed, 0) + elapsed
+                self.close(timings)
+                if attempt:
+                    raise
+            else:
+                timings.update(frame_timings)
+                self.settings = settings
+                return result
+
+    def check(self, *, reconnect=True) -> bool:
+        """이전 촬영에 쓴 연결이 그대로 살아 있으면 True."""
+        if self._camera is None:
+            if not reconnect:
+                return False
+            if self._serial is None:
+                connect_camera().disconnect()
+            else:
+                self._open()
+                self.close()
+            return False
+        try:
+            _camera_intrinsics(self._camera)
+        except (_CameraReadError, OSError, RuntimeError):
+            self.close()
+            if not reconnect:
+                raise
+            self._open()
+            return False
+        return True
+
+    def close(self, timings=None):
+        if self._camera is not None:
+            camera, self._camera = self._camera, None
+            _camera_call(timings, "camera_disconnect", camera.disconnect)
 
 
 def flange_now(robot):

@@ -33,6 +33,7 @@
         <button type="button" id="recheck" class="btn btn-quiet">다시 점검</button>
       </div>
       <p class="hint">빨간 항목은 실행 전에 고칩니다. 항목을 누르면 고치는 법이 보입니다.</p>
+      <p id="camera-check" class="camera-check" role="status">카메라 연결 확인 중입니다.</p>
       <ol id="check-list" class="check-list"></ol>
     </aside>
 
@@ -46,6 +47,7 @@
           <li data-stage="경로"><span class="st-name">경로</span><span class="st-state">대기</span></li>
           <li data-stage="동작"><span class="st-name">동작</span><span class="st-state">대기</span></li>
         </ol>
+        <p id="run-timing" class="run-timing hint" role="status" hidden></p>
 
         <div class="run-controls">
           <div class="links" role="status">

@@ -12,6 +12,7 @@
 import csv
 import json
 import sys
+import time
 from pathlib import Path
 
 import cv2
@@ -42,7 +43,10 @@ _last: dict = {}
 
 def write_image(path: Path, image: np.ndarray) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    cv2.imencode(path.suffix, image)[1].tofile(str(path))
+    ok, encoded = cv2.imencode(path.suffix, image)
+    if not ok:
+        raise OSError(f"{path.name} 이미지를 인코딩하지 못했습니다.")
+    encoded.tofile(str(path))
 
 
 def read_image(path: Path) -> np.ndarray:
@@ -70,26 +74,44 @@ def require_photo_pose(robot, limits) -> None:
         raise SystemExit(f"로봇이 홈 포즈에서 {distance:.1f} mm, {angle:.1f}° 벗어나 있습니다. 홈 포즈로 옮긴 뒤 다시 촬영하세요.")
 
 
-def capture() -> None:
+def capture(*, frame=None, capture_camera=None, save_image=write_image, timings=None) -> None:
+    if frame is not None:
+        frame.clear()
     read_real_json(D6 / "robot.json")
     limits = robot_io.load_limits(D6 / "robot.json")
     if limits.home_pose is None:
         raise SystemExit("robot.json에 홈 포즈가 없습니다. code/D8에서 python 0_real_setup.py를 먼저 실행하세요.")
-    for path in (COLOR, DEPTH, TARGET, MASK, BASE):
+    stale = (COLOR, DEPTH, TARGET, MASK, BASE)
+    if frame is not None:
+        stale += (VIEW, OBJECTS, CODE / "D8" / "captures" / "grasp_check.png")
+    for path in stale:
         path.unlink(missing_ok=True)
+    began = time.perf_counter_ns()
     robot = robot_io.RealRobot(limits.ip, bridge=False)
     try:
         robot.wait_ready()
         require_photo_pose(robot, limits)
-        color, depth, (fx, fy, cx, cy) = dice_pick.capture()
+        if timings is not None:
+            timings["robot_pose_before_capture"] = time.perf_counter_ns() - began
+        color, depth, (fx, fy, cx, cy) = (capture_camera or dice_pick.capture)()
+        began = time.perf_counter_ns()
         require_photo_pose(robot, limits)
+        if timings is not None:
+            timings["robot_pose_after_capture"] = time.perf_counter_ns() - began
     finally:
         robot.close()
-    write_json(INTRINSICS, {"practice": False, "fx": fx, "fy": fy, "cx": cx, "cy": cy})
-    write_image(DEPTH, depth)
-    write_image(COLOR, color)
-    write_image(VIEW, color)
-    print("저장: D5/captures/scene_color.png, scene_depth.tiff")
+    intrinsics = {"practice": False, "fx": fx, "fy": fy, "cx": cx, "cy": cy}
+    began = time.perf_counter_ns()
+    write_json(INTRINSICS, intrinsics)
+    if timings is not None:
+        timings["intrinsics_write"] = time.perf_counter_ns() - began
+    if frame is not None:
+        frame.update(color=color, depth=depth, intrinsics=intrinsics)
+    save_image(DEPTH, depth)
+    save_image(COLOR, color)
+    save_image(VIEW, color)
+    if save_image is write_image:
+        print("저장: D5/captures/scene_color.png, scene_depth.tiff")
 
 
 def classify(found: dict) -> str:
@@ -101,16 +123,11 @@ def classify(found: dict) -> str:
     raise SystemExit(f"물체 크기(높이 {height:.1f} mm, 폭 {low:.1f}~{high:.1f} mm)가 {', '.join(CLASSES)} 어느 쪽과도 맞지 않습니다. find_cylinder.py의 CLASSES를 확인하세요.")
 
 
-def rejected(depth: np.ndarray, k: tuple, t: np.ndarray) -> list[tuple[tuple[int, int, int, int], str]]:
-    points, valid = dice_pick.base_points(depth, k, t)
-    a, b, c = dice_pick.fit_table(points, valid)
-    height = np.nan_to_num(points[..., 2] - (a * points[..., 0] + b * points[..., 1] + c), nan=0.0)
-    low, high = dice_pick.OBJECT_HEIGHT_MM
-    mask = cv2.morphologyEx((valid & (height > 8) & (height < high + 10)).astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
-    rows, cols = depth.shape[:2]
+def rejected(height: np.ndarray, labels: np.ndarray, stats: np.ndarray) -> list[tuple[tuple[int, int, int, int], str]]:
+    low = dice_pick.OBJECT_HEIGHT_MM[0]
+    rows, cols = height.shape
     out = []
-    for n in range(1, count):
+    for n in range(1, len(stats)):
         x, y, w, h, area = (int(v) for v in stats[n])
         if area < 1000 or np.percentile(height[labels == n], 99) < low:
             continue
@@ -122,15 +139,15 @@ def rejected(depth: np.ndarray, k: tuple, t: np.ndarray) -> list[tuple[tuple[int
 
 
 def is_placed(name: str, found: dict) -> bool:
-    if len(sys.argv) == 1 or not PLACE.exists():
+    if not PLACE.exists():
         return False
     spot = (json.loads(PLACE.read_text(encoding="utf-8")).get("by_class") or {}).get(name)
     return spot is not None and np.hypot(found["x_mm"] - spot["x_mm"], found["y_mm"] - spot["y_mm"]) < PLACED_MM
 
 
-def choose(candidates: list[tuple[dict, np.ndarray]]) -> tuple[str, dict, np.ndarray] | None:
+def choose(candidates: list[tuple[dict, np.ndarray]], *, check_placed: bool) -> tuple[str, dict, np.ndarray] | None:
     named = [(classify(found), found, blob) for found, blob in candidates]
-    waiting = [item for item in named if not is_placed(item[0], item[1])]
+    waiting = [item for item in named if not check_placed or not is_placed(item[0], item[1])]
     for name in CLASSES:
         same = [item for item in waiting if item[0] == name]
         if len(same) > 1:
@@ -156,7 +173,11 @@ def object_row(no: int, name: str, found: dict, mask: np.ndarray, depth: np.ndar
     return [no, name, 1.0, round(found["u"], 1), round(found["v"], 1), z, z_top, 0.0, int(mask.sum()), 0.0]
 
 
-def find() -> tuple[str, dict, np.ndarray, np.ndarray, list[tuple[str, dict, np.ndarray]]]:
+def find(*, frame=None, save_image=write_image, timings=None) -> tuple[str, dict, np.ndarray, np.ndarray, list[tuple[str, dict, np.ndarray]]]:
+    if frame is not None:
+        if "result" not in frame:
+            frame["result"] = find_new(frame=frame, save_image=save_image, timings=timings)
+        return frame["result"]
     stamp = [path.stat().st_mtime_ns if path.exists() else 0 for path in (DEPTH, INTRINSICS, EXTRINSIC, PLACE)]
     if _last.get("stamp") != stamp:
         _last.clear()
@@ -164,42 +185,74 @@ def find() -> tuple[str, dict, np.ndarray, np.ndarray, list[tuple[str, dict, np.
     return _last["result"]
 
 
-def find_new() -> tuple[str, dict, np.ndarray, np.ndarray, list[tuple[str, dict, np.ndarray]]]:
-    k, t = read_real_json(INTRINSICS), np.array(read_real_json(EXTRINSIC)["T_base_cam"], dtype=float)
-    depth = read_image(DEPTH)
+def find_new(*, frame=None, save_image=write_image, timings=None) -> tuple[str, dict, np.ndarray, np.ndarray, list[tuple[str, dict, np.ndarray]]]:
+    t = np.array(read_real_json(EXTRINSIC)["T_base_cam"], dtype=float)
+    if frame is None:
+        k, depth = read_real_json(INTRINSICS), read_image(DEPTH)
+    else:
+        k, depth = frame["intrinsics"], frame["depth"]
+    if t.shape != (4, 4) or not np.isfinite(t).all():
+        raise SystemExit("D6 T_base_cam.json의 4×4 보정 행렬을 확인하세요.")
     try:
-        candidates = dice_pick.find_all(depth, (k["fx"], k["fy"], k["cx"], k["cy"]), t)
+        began = time.perf_counter_ns()
+        points, valid = dice_pick.base_points(depth, (k["fx"], k["fy"], k["cx"], k["cy"]), t)
+        if timings is not None:
+            timings["depth_transform"] = time.perf_counter_ns() - began
+        began = time.perf_counter_ns()
+        try:
+            plane = dice_pick.fit_table(points, valid)
+        finally:
+            if timings is not None:
+                timings["table_fit"] = time.perf_counter_ns() - began
+        began = time.perf_counter_ns()
+        candidates, height, labels, stats = dice_pick.find_projected(points, valid, plane)
     except robot_io.SafetyError as error:
         raise SystemExit(str(error)) from None
-    chosen = choose(candidates)
+    chosen = choose(candidates, check_placed=frame is not None or len(sys.argv) > 1)
     if chosen is None:
         if not candidates:
-            seen = rejected(depth, (k["fx"], k["fy"], k["cx"], k["cy"]), t)
+            seen = rejected(height, labels, stats)
             if seen:
-                view = read_image(COLOR)
+                view = read_image(COLOR) if frame is None else frame["color"].copy()
                 for (x, y, w, h), _ in seen:
                     cv2.rectangle(view, (x, y), (x + w, y + h), (0, 0, 255), 4)
-                write_image(VIEW, view)
+                save_image(VIEW, view)
                 raise SystemExit(f"물체 전체가 보이지 않습니다. {', '.join(why for _, why in seen)}. 화면 안쪽으로 옮기고 다시 촬영하세요.")
         raise SystemExit(f"목표 물체({', '.join(CLASSES)})가 없습니다. 옮길 물체를 카메라 화면 안에 두세요.")
     name, found, blob = chosen
     others = [(classify(other), other, object_mask(b, depth)) for other, b in candidates if other is not found]
-    return name, found, object_mask(blob, depth), depth, others
+    mask = object_mask(blob, depth)
+    if frame is not None:
+        scene = points[valid].T, mask[valid]
+        frame["scene"] = scene
+        x, y, w, h = cv2.boundingRect(blob.astype(np.uint8))
+        target_valid = valid[y:y+h, x:x+w]
+        frame["depth_quality"] = {
+            "frame_valid_fraction": scene[0].shape[1] / depth.size,
+            "target_bbox_valid_fraction": float(target_valid.mean()),
+        }
+    if timings is not None:
+        timings["detect_objects"] = time.perf_counter_ns() - began
+    return name, found, mask, depth, others
 
 
-def detect() -> None:
+def detect(*, frame=None, save_image=write_image, timings=None) -> None:
     for path in (TARGET, MASK):
         path.unlink(missing_ok=True)
-    name, found, mask, depth, others = find()
+    name, found, mask, depth, others = find(frame=frame, save_image=save_image, timings=timings)
     u, v = round(found["u"], 1), round(found["v"], 1)
     z, z_top = (round(float(a), 1) for a in (np.median(depth[mask]), np.percentile(depth[mask], 5)))
-    write_image(MASK, mask.astype(np.uint8) * 255)
-    color = read_image(COLOR)
+    began = time.perf_counter_ns()
+    save_image(MASK, mask.astype(np.uint8) * 255)
+    color = read_image(COLOR) if frame is None else frame["color"].copy()
     for other_name, _, other_mask in others:
         draw_box(color, other_mask, LABELS[other_name], (255, 90, 0))
     draw_box(color, mask, f"{LABELS[name]} - PICK", (0, 120, 255))
     cv2.drawMarker(color, (round(u), round(v)), (0, 0, 255), cv2.MARKER_CROSS, 60, 3)
-    write_image(VIEW, color)
+    save_image(VIEW, color)
+    if timings is not None:
+        timings["detection_render"] = time.perf_counter_ns() - began
+    began = time.perf_counter_ns()
     with OBJECTS.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["no", "class", "score", "u", "v", "z_mm", "z_top_mm", "angle_deg", "area_px", "nan_pct"])
@@ -212,15 +265,17 @@ def detect() -> None:
             "color": COLOR.relative_to(D5).as_posix(), "depth": DEPTH.relative_to(D5).as_posix(), "mask": MASK.relative_to(D5).as_posix(),
         },
     )
+    if timings is not None:
+        timings["detection_metadata_write"] = time.perf_counter_ns() - began
     low, high = found["width_mm"]
     print(f"{name}: u {u}  v {v}  높이 {found['height_mm']:.1f} mm  폭 {low:.1f}~{high:.1f} mm")
     for other_name, other, _ in others:
         print(f"함께 보이는 물체: {other_name}  u {other['u']:.1f}  v {other['v']:.1f}")
 
 
-def base() -> None:
+def base(*, frame=None, save_image=write_image, timings=None) -> None:
     BASE.unlink(missing_ok=True)
-    name, found, mask, _, _ = find()
+    name, found, mask, _, _ = find(frame=frame, save_image=save_image, timings=timings)
     low, high = found["width_mm"]
     result = {
         "name": name,
@@ -235,13 +290,19 @@ def base() -> None:
         "image_angle_deg": 0.0,
         "practice": False,
     }
+    began = time.perf_counter_ns()
     write_json(BASE, result)
+    if timings is not None:
+        timings["base_metadata_write"] = time.perf_counter_ns() - began
+    if frame is not None:
+        frame["base_target"] = result
     print(f"베이스 좌표: X {result['x_mm']}  Y {result['y_mm']}  윗면 Z {result['z_mm']}  작업대 Z {result['table_z_mm']}  높이 {result['height_mm']} mm")
 
 
-def run_step(name: str) -> str:
+def run_step(name: str, *, frame=None, capture_camera=None, save_image=write_image, timings=None) -> str:
     try:
-        {"촬영": capture, "검출": detect, "좌표변환": base}[name]()
+        kwargs = {"capture_camera": capture_camera} if name == "촬영" else {}
+        {"촬영": capture, "검출": detect, "좌표변환": base}[name](frame=frame, save_image=save_image, timings=timings, **kwargs)
     except SystemExit as error:
         return str(error)
     except (robot_io.SafetyError, OSError) as error:

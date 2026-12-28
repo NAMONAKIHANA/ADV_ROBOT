@@ -315,12 +315,16 @@ def _lower_for_grip(root: Path | None, real: bool, settings: dict, name: str, ta
     return checks.lower_to_depth(path, {GRIP_AT: target["z_mm"], RELEASE_AT: checks.release_top(target["z_mm"], spot["z_mm"])}, depth), depth
 
 
-def _grasp_check(root: Path | None, move_path: ModuleType, raw: dict, path: list[tuple]) -> None:
+def _grasp_check(root: Path | None, move_path: ModuleType, raw: dict, path: list[tuple], *, scene=None, save_image=None, timings=None) -> None:
     """D8 grasp_check.py로 세 턱이 내려갈 자리를 D5 장면 depth에서 본다. 걸리면 SystemExit. 턱 자리는 보정 전 물체 자리(raw)에서 본다."""
     jaw = _load_gripper_io(root)
     grip = path[GRIP_AT - 1][1]
     jaw0_deg = grip.rotation_deg[2] + move_path.JAW_OFFSET_FROM_TOOL_X_DEG
-    _load_grasp_check(root).check(_dirs(root)[0], raw["x_mm"], raw["y_mm"], grip.z_mm, jaw0_deg, jaw.JAW_OPEN_DIAMETER_MM, jaw.JAW_THICK_MM, jaw.JAW_WIDTH_MM, jaw.JAW_CLOSED_DIAMETER_MM)
+    _load_grasp_check(root).check(
+        _dirs(root)[0], raw["x_mm"], raw["y_mm"], grip.z_mm, jaw0_deg,
+        jaw.JAW_OPEN_DIAMETER_MM, jaw.JAW_THICK_MM, jaw.JAW_WIDTH_MM, jaw.JAW_CLOSED_DIAMETER_MM,
+        scene=scene, save_image=save_image, timings=timings,
+    )
 
 
 def _rows(move_path: ModuleType, path: list[tuple]) -> list[dict]:
@@ -355,7 +359,7 @@ def _check_reach(root: Path | None, real: bool, move_path: ModuleType, limits, p
     )
 
 
-def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: bool) -> dict:
+def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: bool, *, frame=None, save_image=None, timings=None) -> dict:
     move_path = _load_move_path(root)
     robot_io = move_path.robot_io
     _, d6, d7, _, _ = _dirs(root)
@@ -373,6 +377,8 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
             if data.get("practice") is not False:
                 raise SystemExit(f"{path.as_posix()}이 연습 파일입니다. 실제 장비로 다시 만드세요.")
     raw = target
+    if real and frame is not None and (frame.get("base_target") != raw or frame.get("scene") is None):
+        raise SystemExit("촬영한 장면의 깊이와 목표 좌표가 일치하지 않습니다. 다시 촬영하세요.")
     offset = None if nooffset else _read_offset(move_path, d6, real)
     with overrides(move_path, settings) as used:
         target = move_path.apply_offset(raw, offset)
@@ -390,9 +396,14 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
             move_path.check_path(path, limits)
         except robot_io.SafetyError as e:
             raise SystemExit(f"안전 검사: {e} 아무 경유점으로도 움직이지 않았습니다.") from None
-        _check_reach(root, real, move_path, limits, path)
+        began = time.perf_counter_ns()
+        try:
+            _check_reach(root, real, move_path, limits, path)
+        finally:
+            if timings is not None:
+                timings["reach_check"] = time.perf_counter_ns() - began
         if real:
-            _grasp_check(root, move_path, raw, path)
+            _grasp_check(root, move_path, raw, path, scene=None if frame is None else frame["scene"], save_image=save_image, timings=timings)
             path = [(step, pose, CARRY_MM_S if GRIP_AT < n <= RELEASE_AT else FREE_MM_S) for n, (step, pose, _) in enumerate(path, 1)]
         rows = _rows(move_path, path)
         if real:
@@ -413,7 +424,7 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
     return {"token": token, "path": rows, "slot": slot, "overrides_used": used, "ok": True, "reason": "", **grip}
 
 
-def plan(real: bool, cls_name: str | None = None, root: Path | None = None, nooffset: bool = False) -> dict:
+def plan(real: bool, cls_name: str | None = None, root: Path | None = None, nooffset: bool = False, *, frame=None, save_image=None, timings=None) -> dict:
     """경로를 만들고 검사한다. 로봇에 접속하지 않는다. 실패는 raise하지 않고 ok False와 이유로 돌려준다.
 
     cls_name이 None이면 base_target.json의 name으로 놓을 곳을 고른다. 다시 부르면 이전 확인 번호는 무효다.
@@ -421,7 +432,7 @@ def plan(real: bool, cls_name: str | None = None, root: Path | None = None, noof
     """
     _latest.clear()
     try:
-        return _plan_inner(real, cls_name, root, nooffset)
+        return _plan_inner(real, cls_name, root, nooffset, frame=frame, save_image=save_image, timings=timings)
     except SystemExit as e:
         return {"token": None, "path": [], "slot": None, "overrides_used": {}, "ok": False, "reason": str(e)}
 
@@ -439,7 +450,17 @@ class _Run:
         self.done = False
         self.legs: list[float] = []
         self.total_s = 0.0
+        self.home_ns = 0
+        self.timings_ns: dict[str, int] = {}
         self.error: str | None = None
+
+    @contextlib.contextmanager
+    def measure(self, phase: str):
+        start = time.perf_counter_ns()
+        try:
+            yield
+        finally:
+            self.timings_ns[phase] = time.perf_counter_ns() - start
 
 
 def _legs(n: int, before, pose, speed: float, near_speed: float) -> list[tuple]:
@@ -457,47 +478,59 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run) 
     free = dataclasses.replace(limits, speed_max_mm_s=FREE_MM_S) if real else limits
     robot = gripper = None
     try:
-        robot = robot_io.connect(real, limits)
+        with run.measure("robot_connect"):
+            robot = robot_io.connect(real, limits)
         run.where = "그리퍼 연결"
-        gripper = connect_gripper(real, limits, robot, p["root"], p["cls"])
+        with run.measure("gripper_connect"):
+            gripper = connect_gripper(real, limits, robot, p["root"], p["cls"])
         steps = {GRIP_AT: (gripper.grip, True), RELEASE_AT: (gripper.release, False)}
         run.where = "홈 포즈 확인"
-        robot_io.require_home(robot, limits)
-        began = time.monotonic()
+        with run.measure("home_check"):
+            robot_io.require_home(robot, limits)
+        began = time.perf_counter_ns()
         run.where, run.do_changing = "시작 전 그리퍼 열기", True
-        gripper.release()
+        with run.measure("gripper_open"):
+            gripper.release()
         run.do_changing = False
         run.started = True
         for n, (name, pose, speed) in enumerate(path, 1):
             run.where = f"경유점 {n}({name})로 가는 중"
-            start = time.monotonic()
-            legs = _legs(n, path[n - 2][1], pose, speed, limits.speed_max_mm_s) if real and n > 1 else [(pose, speed)]
-            for target, leg_speed in legs:
-                robot_io.move_to(robot, free, target, leg_speed, xy_free=n >= move_path.PLACE_FROM)
-            run.legs.append(time.monotonic() - start)
+            phase = f"waypoint_{n}"
+            with run.measure(phase):
+                legs = _legs(n, path[n - 2][1], pose, speed, limits.speed_max_mm_s) if real and n > 1 else [(pose, speed)]
+                for target, leg_speed in legs:
+                    robot_io.move_to(robot, free, target, leg_speed, xy_free=n >= move_path.PLACE_FROM)
+            run.legs.append(run.timings_ns[phase] / 1_000_000_000)
             if n in steps:
                 switch, after = steps[n]
                 if n == RELEASE_AT:  # 여기서부터 자리에 물체가 있다. 여는 도중이나 돌아오다 멈춰도 그 자리에 또 놓지 않게 먼저 적는다
                     _write_used(p["root"], [*read_used(p["root"]), p["slot"]["key"]])
                 run.where, run.do_changing = f"경유점 {n}({name})에서 DO를 바꾸는 중", True
-                switch()
+                phase = "gripper_grip" if after else "gripper_release"
+                with run.measure(phase):
+                    switch()
                 run.do_changing = False
                 run.do_on = after
                 run.on_n, run.off_n = (n, run.off_n) if after else (run.on_n, n)
                 if not real or not robot.sees_safety():
-                    time.sleep(gripper_io.GRIP_WAIT_S)
-                    run.wait_ok = gripper.settled(gripper_io.GRIP_WAIT_S) and run.wait_ok
+                    with run.measure(f"{phase}_fallback_wait"):
+                        time.sleep(gripper_io.GRIP_WAIT_S)
+                        run.wait_ok = gripper.settled(gripper_io.GRIP_WAIT_S) and run.wait_ok
         run.where = "홈 포즈로 돌아오는 중"
-        robot_io.move_home(robot, free, xy_free=True)  # 6번(놓을 곳 위)은 작업 범위 X, Y 밖일 수 있다
-        run.total_s = time.monotonic() - began
+        with run.measure("return_home"):
+            robot_io.move_home(robot, free, xy_free=True)  # 6번(놓을 곳 위)은 작업 범위 X, Y 밖일 수 있다
+        run.home_ns = time.perf_counter_ns()
+        run.total_s = (run.home_ns - began) / 1_000_000_000
         run.done = True
     except (robot_io.SafetyError, SystemExit) as e:
         run.error = _stop_message(run, str(e))
     finally:
         if gripper is not None:
-            gripper.disconnect()
+            with run.measure("gripper_disconnect"):
+                gripper.disconnect()
         if robot is not None:
-            robot.close()
+            with run.measure("robot_disconnect"):
+                robot.close()
 
 
 def _stop_message(run: _Run, why: str) -> str:
@@ -550,11 +583,12 @@ def _inputs_changed(move_path: ModuleType, p: dict) -> str:
         return str(e)
     return "" if same else STALE
 
-def execute(token: str, real: bool, root: Path | None = None) -> dict:
+def execute(token: str, real: bool, root: Path | None = None, *, before_motion=None) -> dict:
     """마지막 plan의 확인 번호와 같고 아직 안 쓴 번호일 때만 로봇을 움직인다. 아니면 로봇 함수를 하나도 부르지 않는다.
 
     번호는 이 호출에서 바로 버린다(실패해도 다시 plan해야 한다). 5번에서 그리퍼를 열 때 그 자리에 물체를 놓았다고 적는다(뒤에 멈춰도 남는다).
     """
+    began = time.perf_counter_ns()
     p = _latest
     if not p or p["used"] or not token or token != p["token"] or p["real"] != real:
         return {"ok": False, "reason": MISMATCH, "completed": False, "slot": None}
@@ -562,19 +596,29 @@ def execute(token: str, real: bool, root: Path | None = None) -> dict:
     if root is None:
         root = p["root"]
     p = {**p, "root": root}
-    try:
-        mods = (_load_move_path(root), _load_gripper_io(root))
-    except SystemExit as e:
-        return {"ok": False, "reason": str(e), "completed": False, "slot": p["slot"]}
-    changed = _inputs_changed(mods[0], p) if real else ""
-    if changed:
-        return {"ok": False, "reason": f"{changed} 로봇은 움직이지 않았습니다.", "completed": False, "slot": p["slot"]}
     run = _Run()
+    try:
+        with run.measure("motion_load_modules"):
+            mods = (_load_move_path(root), _load_gripper_io(root))
+    except SystemExit as e:
+        return {"ok": False, "reason": str(e), "completed": False, "slot": p["slot"], "timings_ns": run.timings_ns}
+    if real:
+        with run.measure("motion_validate_inputs"):
+            changed = _inputs_changed(mods[0], p)
+        if changed:
+            return {"ok": False, "reason": f"{changed} 로봇은 움직이지 않았습니다.", "completed": False, "slot": p["slot"], "timings_ns": run.timings_ns}
+        if before_motion is not None:
+            with run.measure("camera_before_motion"):
+                problem = before_motion()
+            if problem:
+                return {"ok": False, "reason": problem, "completed": False, "slot": p["slot"], "timings_ns": run.timings_ns}
     _drive(mods, p, real, run)
+    if run.done:
+        run.timings_ns["engine_request_to_home"] = run.home_ns - began
     if run.started:
         _write_log(p, real, run)
     obj = {"name": p["cls"], "x_mm": p["target"]["x_mm"], "y_mm": p["target"]["y_mm"]}  # 로봇이 가려던 물체 자리(오프셋을 더한 값)
-    return {"ok": run.done, "reason": run.error or "", "completed": run.done, "slot": p["slot"], "legs_s": [round(s, 2) for s in run.legs], "motion_s": round(run.total_s, 1), "object": obj}
+    return {"ok": run.done, "reason": run.error or "", "completed": run.done, "slot": p["slot"], "legs_s": [round(s, 2) for s in run.legs], "motion_s": round(run.total_s, 1), "object": obj, "timings_ns": run.timings_ns}
 
 
 def erase_object(color: np.ndarray, depth: np.ndarray, floor_depth, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

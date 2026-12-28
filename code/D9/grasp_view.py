@@ -10,15 +10,13 @@
 """
 
 import math
-from pathlib import Path
 
 import cv2
 import numpy as np
 
 
-def target_box(mask_path: Path, k: dict, t: np.ndarray, z_mm: float, is_round: bool) -> dict | None:
+def target_box(mask: np.ndarray | None, k: dict, t: np.ndarray, z_mm: float, is_round: bool) -> dict | None:
     """마스크의 bbox {x_mm, y_mm, long_mm, short_mm, yaw_deg, round}. 물체 윗면(카메라에서 z_mm)에서 잰다. 마스크가 없거나 비었으면 None."""
-    mask = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
     if mask is None or not mask.any():
         return None
     px = cv2.boxPoints(cv2.minAreaRect(cv2.findNonZero(mask)))
