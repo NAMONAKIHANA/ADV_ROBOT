@@ -1,15 +1,11 @@
 """D9 시연 앱 — D1~D8 결과를 읽어 점검하고, 촬영 → 검출 → 경로 → 확인 → 동작으로 물체를 집어 옮긴다.
 
-실행: python 9_app.py            연습 모드 (연습 장면·연습 로봇·연습 그리퍼. 아무것도 움직이지 않는다)
-      python 9_app.py real       실제 장비 모드 (카메라, HCR-3A, 그리퍼. 조가 스스로 실행한다)
-      python 9_app.py real nooffset   D6 보정(offset.json)이 있어도 빼고 간다. offset.json이 없으면 nooffset 없이도 보정 없이 가고, 준비 점검 M7이 경고로 알린다
-      --port 8765                다른 포트로 연다
-      --no-browser               브라우저를 자동으로 열지 않는다
+실행: python 9_app.py real       (카메라, HCR-3A, 그리퍼. 조가 스스로 실행한다)
 - 이 컴퓨터(127.0.0.1)에서만 열린다. 화면은 app/ 폴더, API는 /api/ 아래다
 - 로봇은 화면의 「동작」(경로 검사 통과 + 비상정지 확인 + 확인 번호)과 「촬영 대기 자세로 보내기」에서만 움직인다
 - 한 번에 한 요청만 실행한다. 실행 중 다른 요청은 「실행 중」으로 거절한다
 - 놓을 곳은 클래스마다 D7 place.json의 한 자리다. 앱은 그 파일을 고치지 않는다
-- 실제 장비 모드는 「동작」 한 번마다 demo_log.csv에 한 줄을 더한다(실습 3 시연 기록). 연습 모드는 demo_log.csv를 건드리지 않는다
+- 「동작」 한 번마다 demo_log.csv에 한 줄을 더한다(실습 3 시연 기록)
 """
 
 import csv
@@ -41,7 +37,6 @@ APP_DIR = HERE / "app"
 HOST = "127.0.0.1"
 PORT = 8765
 BODY_MAX = 64 * 1024
-OBJECT_MM = 3.0  # 연습 장면 지우기: 바닥보다 이만큼 높거나 depth가 빈 픽셀을 물체로 본다
 BUSY = "실행 중입니다. 지금 실행이 끝난 뒤 다시 누르세요."
 NOT_CONFIRMED = "확인이 빠졌습니다. 비상정지 버튼 옆에 사람이 있는지 확인하고 다시 누르세요. 로봇은 움직이지 않았습니다."
 
@@ -61,32 +56,6 @@ def _load(path: Path, name: str) -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-def erase_target(sample_dir: Path, u: float, v: float) -> int:
-    """연습 장면에서 (u, v)에 있는 물체를 바닥으로 지운다(로봇이 옮긴 것처럼). 지운 픽셀 수를 돌려준다.
-
-    물체 = 바닥 depth보다 OBJECT_MM 이상 높거나 depth가 빈 픽셀 중 (u, v)와 이어진 덩어리. 옆 물체와 붙어 있으면 함께 지워진다.
-    """
-    color = cv2.imread(str(sample_dir / "scene_color.png"))
-    depth = cv2.imread(str(sample_dir / "scene_depth.tiff"), cv2.IMREAD_UNCHANGED)
-    floor = cv2.imread(str(sample_dir / "floor_depth.tiff"), cv2.IMREAD_UNCHANGED)
-    if color is None or depth is None or floor is None:
-        raise Reply("연습 장면 파일(scene_color.png, scene_depth.tiff, floor_depth.tiff)이 없습니다. 「새 장면」으로 다시 시작하세요.")
-    with np.errstate(invalid="ignore"):
-        raised = ~np.isfinite(depth) | (floor - depth > OBJECT_MM)
-    raised = cv2.morphologyEx(raised.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
-    _, labels = cv2.connectedComponents(raised)
-    label = labels[round(v), round(u)]
-    if label == 0:
-        raise Reply(f"연습 장면의 (u {u:.0f}, v {v:.0f})에서 물체를 찾지 못해 지우지 못했습니다. 「새 장면」으로 다시 시작하세요.")
-    mask = cv2.dilate((labels == label).astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
-    new_color, new_depth = pick_engine.erase_object(color, depth, floor, mask)
-    cv2.imwrite(str(sample_dir / "scene_color.png"), new_color)
-    cv2.imwrite(str(sample_dir / "scene_depth.tiff"), new_depth)
-    return int(mask.sum())
-
-
 
 
 def photo_fill(photo: Path, mask: Path) -> str | None:
@@ -146,17 +115,14 @@ def _confirmed(body: dict) -> None:
 
 
 class App:
-    """요청 하나를 처리하는 함수들과 실행 사이에 남는 상태(옮긴 수, 연습 장면 재사용)."""
+    """요청 하나를 처리하는 함수들과 실행 사이에 남는 상태(옮긴 수)."""
 
-    def __init__(self, root: Path, real: bool, nooffset: bool = False) -> None:
-        self.root, self.real, self.nooffset = Path(root), real, nooffset
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root)
         self.lock = threading.Lock()
         self.moved = 0
-        self.reuse_scene = False  # 연습: 옮긴 물체를 지운 장면을 다시 검출한다(새로 만들면 물체가 되살아난다)
-        self.scene = 0  # 연습 장면 번호. 장면의 목표 물체를 다 옮기면 다음 번호로 넘어간다
         self.target_path: Path | None = None
         self.run_all = _load(self.root / "D8" / "2_run_all.py", "_d9_app_run_all")
-        self.log_demo = real  # 실제 장비 실행만 시연 기록에 남긴다. 연습 모드는 demo_log.csv를 쓰지 않는다
         self.demo = datetime.now().strftime("%Y-%m-%d %H:%M")  # 앱을 켠 시각이 시연 하나의 이름이다
         self.demo_runs = 0
         self.stage_s: dict[str, float] = {}
@@ -169,30 +135,27 @@ class App:
 
     def _stages(self) -> list[tuple[str, Path, list[str], list[Path]]]:
         d8 = self.root / "D8"
-        plan = [
+        return [
             (name, (d8 / folder).resolve(), args, [(d8 / out).resolve() for out in outs])
-            for name, folder, args, outs in self.run_all.stage_plan(self.real, self.scene)[:3]  # 4단계(모션)는 pick_engine이 한다
+            for name, folder, args, outs in self.run_all.stage_plan(True, 0)[:3]  # 4단계(모션)는 pick_engine이 한다
         ]
-        return plan[1:] if self.reuse_scene and not self.real else plan
 
     # ---------- 점검 ----------
 
     def state(self, _body: dict) -> dict:
         return {
-            "ok": True, "real": self.real, "busy": self.lock.locked(), "moved": self.moved,
+            "ok": True, "real": True, "busy": self.lock.locked(), "moved": self.moved,
         }
 
     def check(self, _body: dict) -> dict:
-        items = readiness.run_all(self.root, self.real, self.nooffset)
+        items = readiness.run_all(self.root, True)
         failed = sum(r["status"] == "fail" for r in items)
         return {"ok": failed == 0, "items": items, "passed": sum(r["status"] == "ok" for r in items), "failed": failed, "total": len(items)}
 
     # ---------- 촬영 → 검출 → 좌표 → 경로 ----------
 
     def _wait_pose_problem(self) -> str:
-        """실제 장비: 촬영 대기 자세(home_joints_deg)에서 벗어나 있으면 이유 한 줄. 상태 포트만 읽고 움직이지 않는다."""
-        if not self.real:
-            return ""
+        """촬영 대기 자세(home_joints_deg)에서 벗어나 있으면 이유 한 줄. 상태 포트만 읽고 움직이지 않는다."""
         robot_io, limits = self._robot()
         if limits.home_joints_deg is None:
             return "촬영 대기 자세가 저장되어 있지 않습니다. code/D6에서 python 1_save_home.py real을 먼저 실행하세요."
@@ -217,7 +180,7 @@ class App:
 
     def _failed_checks(self) -> str:
         """준비 점검에서 실패한 항목 번호들. 없으면 빈 문자열."""
-        return ", ".join(r["id"] for r in readiness.run_all(self.root, self.real, self.nooffset) if r["status"] == "fail")
+        return ", ".join(r["id"] for r in readiness.run_all(self.root, True) if r["status"] == "fail")
 
     def prepare(self, _body: dict) -> dict:
         pick_engine.discard()  # 새로 찍다가 멈추면 전에 만든 경로가 남아 있지 않게 먼저 버린다
@@ -231,12 +194,8 @@ class App:
         self.stage_s = {s["name"]: s["seconds"] for s in stages}
         if stopped:
             finished = stopped["name"] == "검출" and "목표 물체(" in stopped["reason"] and "없습니다" in stopped["reason"]
-            moved = self.moved
-            if finished and not self.real:  # 다음 「촬영」은 다음 연습 장면으로 처음부터 센다
-                self.scene, self.reuse_scene, self.moved = self.scene + 1, False, 0
-                pick_engine.reset_slots(self.root)
-            return {"ok": False, "done": finished, "moved": moved, "stage": stopped["name"], "reason": stopped["reason"], "stages": stages}
-        p = pick_engine.plan(self.real, root=self.root, nooffset=self.nooffset)
+            return {"ok": False, "done": finished, "moved": self.moved, "stage": stopped["name"], "reason": stopped["reason"], "stages": stages}
+        p = pick_engine.plan(True, root=self.root)
         stages.append({"name": "경로", "ok": p["ok"], "reason": p["reason"], "seconds": 0.0})
         base = _read_json(self.root / "D6" / "base_target.json") or {}
         found = _read_json(self.target_path) if self.target_path else None
@@ -250,25 +209,20 @@ class App:
         if failed:  # 경로를 만든 뒤 설정 파일이 바뀌어 준비 점검이 실패가 됐다. 그 전에 만든 경로로는 움직이지 않는다
             pick_engine.discard()
             raise Reply(f"준비 점검을 통과하지 못한 항목이 있습니다: {failed}. 고친 뒤 경로를 다시 만드세요. 로봇은 움직이지 않았습니다.")
-        out = pick_engine.execute(str(body.get("token") or ""), self.real, self.root)
-        if self.log_demo and out["reason"] != pick_engine.MISMATCH:  # 확인 번호가 틀려 거절된 요청은 회가 아니다
+        out = pick_engine.execute(str(body.get("token") or ""), True, self.root)
+        if out["reason"] != pick_engine.MISMATCH:  # 확인 번호가 틀려 거절된 요청은 회가 아니다
             self._log_demo(out)
         if out["ok"]:
             self.moved += 1
-            if not self.real:
-                found = _read_json(self.target_path) if self.target_path else None
-                if found:
-                    erase_target(self.target_path.parent, found["u"], found["v"])
-                    self.reuse_scene = True
         return {**out, "moved": self.moved}
 
     def _log_demo(self, out: dict) -> None:
         """「동작」 한 번을 demo_log.csv 한 줄로 남긴다. 열은 2_summarize_log.py, 5_failure_cases.py가 그대로 읽는 모양이다."""
         self.demo_runs += 1
         done, obj, spot = out["completed"], out.get("object") or {}, out["slot"]
-        stages = [self.stage_s.get(s, 0.0) for s in self.run_all.STAGES[:3]]  # 촬영을 건너뛴 회(연습 장면 재사용)는 0
+        stages = [self.stage_s.get(s, 0.0) for s in self.run_all.STAGES[:3]]
         row = [
-            self.demo, self.demo_runs, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "실제 장비" if self.real else "연습", "",
+            self.demo, self.demo_runs, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "실제 장비", "",
             "완주" if done else f"4단계 {self.run_all.STAGES[3]}", "" if done else out["reason"], *stages, round(sum(out.get("legs_s") or []), 1) if done else "",
             "기본", *([obj["name"], f"{obj['x_mm']:.1f}", f"{obj['y_mm']:.1f}", f"({spot['x_mm']:.1f}, {spot['y_mm']:.1f})"] if done else [""] * 4),
         ]
@@ -283,7 +237,7 @@ class App:
     def go_home(self, body: dict) -> dict:
         _confirmed(body)
         robot_io, limits = self._robot()
-        robot = robot_io.connect(self.real, limits)
+        robot = robot_io.connect(True, limits)
         try:
             robot_io.move_home(robot, limits)
         except robot_io.SafetyError as e:
@@ -300,32 +254,8 @@ class App:
 
     def test_robot(self, _body: dict) -> dict:
         robot_io, limits = self._robot()
-        pose, joints = robot_io.read_now(self.real, limits)
+        pose, joints = robot_io.read_now(True, limits)
         return {"ok": True, "reason": "로봇 상태를 읽었습니다. 로봇은 움직이지 않았습니다.", "tool_pose": [pose.x_mm, pose.y_mm, pose.z_mm, *pose.rotation_deg], "joints_deg": list(joints)}
-
-    def test_camera(self, _body: dict) -> dict:
-        _, folder, args, outs = self.run_all.stage_plan(self.real, self.scene)[0]
-        folder, outs = (self.root / "D8" / folder).resolve(), [(self.root / "D8" / o).resolve() for o in outs]
-        reason = self.run_all.run_stage(folder, args, outs)
-        self.reuse_scene = False  # 연습 장면을 새로 만들었으니 지운 장면은 사라졌다
-        return {"ok": not reason, "reason": reason or "사진을 한 장 찍었습니다."}
-
-    def test_gripper(self, body: dict) -> dict:
-        _confirmed(body)
-        robot_io, limits = self._robot()
-        robot = robot_io.connect(self.real, limits)
-        gripper = None
-        try:
-            gripper = pick_engine.connect_gripper(self.real, limits, robot, self.root)
-            wait_s = pick_engine.gripper_wait_s(self.root)  # 다 여닫히기 전에 반대 명령을 주지 않는다
-            for step in (gripper.release, gripper.grip, gripper.release):
-                step()
-                time.sleep(wait_s)
-        finally:
-            if gripper is not None:
-                gripper.disconnect()
-            robot.close()
-        return {"ok": True, "reason": "그리퍼를 열고 닫고 다시 열었습니다. 물체를 잡았는지는 신호로 알 수 없으니 눈으로 확인하세요."}
 
     # ---------- 놓을 곳 ----------
 
@@ -342,7 +272,7 @@ class App:
         to_base = _load(self.root / "D6" / "2_to_base.py", "to_base_twin")
         _, limits = self._robot()
         notes, camera, objects, box = [], None, [], None
-        d5 = self.root / "D5" if self.real else self.root / "D5" / "captures" / "sample"
+        d5 = self.root / "D5"
         target = _read_json(self.target_path or d5 / "target.json")
         try:
             t, _ = to_base.load_extrinsic(self.root / "D6" / "T_base_cam.json")
@@ -367,7 +297,7 @@ class App:
         h = limits.home_pose
         home_joints, path_joints = self._twin_joints(limits, [p for _, p, _ in poses], notes)
         try:
-            gripper, why = pick_engine.gripper_shape(self.root, self.real, limits)
+            gripper, why = pick_engine.gripper_shape(self.root, True, limits)
         except SystemExit as e:
             gripper, why = None, f"그리퍼를 그리지 못했습니다: {e}"
         if why:
@@ -376,7 +306,7 @@ class App:
         notes += grasp_view.warnings(grasp) if grasp else []
         photo = next((name for name in ("target", "scene") if self.image_path(name).exists()), None)  # 검출 결과 사진이 없으면 찍은 사진 그대로
         return {
-            "ok": True, "real": self.real, "box": [list(axis) for axis in limits.workspace_mm],
+            "ok": True, "real": True, "box": [list(axis) for axis in limits.workspace_mm],
             "home": None if h is None else [h.x_mm, h.y_mm, h.z_mm, *h.rotation_deg], "home_joints": home_joints, "path_joints": path_joints,
             "camera": camera, "photo": photo, "gripper": gripper, "objects": objects, "base_target": _read_json(self.root / "D6" / "base_target.json"),
             "photo_fill": photo_fill(self.image_path(photo), self.image_path("mask")) if photo else None,
@@ -408,7 +338,7 @@ class App:
 
     def _twin_joints(self, limits, poses: list, notes: list[str]) -> tuple[list | None, list]:
         """화면 속 HCR-3A(D3 robot_view.py)의 관절값: 촬영 대기 자세, 경유점마다. 그릴 수 없으면 None·[]와 이유 한 줄."""
-        home, joints, why = pick_engine.reach(self.root, self.real, limits, poses)
+        home, joints, why = pick_engine.reach(self.root, True, limits, poses)
         if home is None:
             notes.append(why or "화면 속 로봇을 촬영 대기 자세로 놓지 못했습니다(자세가 없거나 팔이 닿지 않음).")
             return None, []
@@ -428,8 +358,7 @@ class App:
     # ---------- 그림 ----------
 
     def image_path(self, name: str) -> Path | None:
-        sample = "" if self.real else "sample"
-        folder = self.root / "D5" / "captures" / sample
+        folder = self.root / "D5" / "captures"
         files = {"target": folder / "target.png", "scene": folder / "scene_color.png", "mask": folder / "target_mask.png"}
         return files.get(name)
 
@@ -440,8 +369,7 @@ GET_ROUTES = {
 }
 POST_ROUTES = {
     "/api/prepare": App.prepare, "/api/execute": App.execute, "/api/home/go": App.go_home,
-    "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
-    "/api/test/gripper": App.test_gripper,
+    "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot,
 }
 
 
@@ -551,22 +479,20 @@ class Handler(SimpleHTTPRequestHandler):
         self._call(func, body, locked=True)
 
 
-def make_server(app: App, port: int = PORT) -> ThreadingHTTPServer:
+def make_server(app: App) -> ThreadingHTTPServer:
     handler = type("BoundHandler", (Handler,), {"app": app})
-    return ThreadingHTTPServer((HOST, port), handler)
+    return ThreadingHTTPServer((HOST, PORT), handler)
 
 
 def main() -> None:
-    args = sys.argv[1:]
-    real, nooffset = "real" in args, "nooffset" in args
-    port = int(args[args.index("--port") + 1]) if "--port" in args else PORT
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    server = make_server(App(ROOT, real, nooffset), port)
+    if sys.argv[1:] != ["real"]:
+        raise SystemExit("python 9_app.py real로 실행하세요. 실제 로봇에 연결하는 앱입니다.")
+    server = make_server(App(ROOT))
     url = f"http://{HOST}:{server.server_address[1]}/"
-    print(f"D9 시연 앱 — {'실제 장비' if real else '연습'} 모드{', D6 보정 없음(nooffset)' if nooffset else ''}: {url}  (끝내려면 이 창에서 Ctrl+C)")
-    if "--no-browser" not in args:
-        webbrowser.open(url)
+    print(f"D9 시연 앱 — 실제 장비 모드: {url}  (끝내려면 이 창에서 Ctrl+C)")
+    webbrowser.open(url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
