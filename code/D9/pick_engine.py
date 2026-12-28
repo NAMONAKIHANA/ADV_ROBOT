@@ -460,8 +460,9 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run) 
                 run.do_changing = False
                 run.do_on = after
                 run.on_n, run.off_n = (n, run.off_n) if after else (run.on_n, n)
-                time.sleep(gripper_io.GRIP_WAIT_S)
-                run.wait_ok = gripper.settled(gripper_io.GRIP_WAIT_S) and run.wait_ok
+                if after or not real or not robot.sees_safety():
+                    time.sleep(gripper_io.GRIP_WAIT_S)
+                    run.wait_ok = gripper.settled(gripper_io.GRIP_WAIT_S) and run.wait_ok
         run.where = "홈 포즈로 돌아오는 중"
         robot_io.move_home(robot, limits, xy_free=True)  # 6번(놓을 곳 위)은 작업 범위 X, Y 밖일 수 있다
         run.total_s = time.monotonic() - began
