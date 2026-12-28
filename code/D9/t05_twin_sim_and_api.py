@@ -340,14 +340,30 @@ def _make_temp_root(tmp_dir: str, *, camera_setup: str = "eye_to_hand") -> Path:
         "D6/intrinsics.json",
         "D7/place.json",
         "D9/pick_settings.json",
-        "D9/demo_log.csv",
-        "D9/app_log.csv",
     ):
         src = CODE_ROOT / rel
         if src.exists():
             dst = tmp / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
+
+    d9_dir = tmp / "D9"
+    d9_dir.mkdir(parents=True, exist_ok=True)
+    # Deterministic synthetic CSVs (demo_log.csv intentionally omits 전체_s to verify stage-sum fallback)
+    (d9_dir / "demo_log.csv").write_text(
+        "시연,회,시각,모드,장면,결과,멈춘 이유,촬영_s,검출_s,좌표변환_s,모션+DO_s,변형,물체,물체_X_mm,물체_Y_mm,놓을 곳\n"
+        "d1,1,2026-12-23 11:00:00,실제 장비,,완주,,4.0,1.0,0.5,54.5,기본,원통,300.0,-300.0,\"(200, -150)\"\n"
+        "d1,2,2026-12-23 11:05:00,실제 장비,,완주,,5.0,1.0,0.5,33.5,기본,주사위,310.0,-310.0,\"(290, -200)\"\n"
+        "d1,3,2026-12-23 11:10:00,실제 장비,,4단계 모션+DO,비상정지,4.0,1.0,0.5,,기본,,,,\n",
+        encoding="utf-8-sig",
+    )
+    (d9_dir / "app_log.csv").write_text(
+        "time,mode,class,slot,object_x_mm,object_y_mm,raw_x_mm,raw_y_mm,offset_dx_mm,offset_dy_mm,grip_z_mm,place_x_mm,place_y_mm,expected_total_s,actual_total_s,do_on_waypoint,do_off_waypoint,completed,result,wait_ok,overrides\n"
+        "2026-12-23 11:00:00,real,원통,원통,300,-300,300,-300,0,0,23,200,-150,35,36.0,2,5,true,완주,true,\n"
+        "2026-12-23 11:05:00,real,주사위,주사위,310,-310,310,-310,0,0,24,290,-200,32,34.0,2,5,true,완주,true,\n"
+        "2026-12-23 11:10:00,real,주사위,주사위,300,-340,300,-340,0,0,24,290,-200,30,19.0,2,0,false,중단,true,\n",
+        encoding="utf-8-sig",
+    )
 
     t_src = CODE_ROOT / "D6" / "T_base_cam.json"
     if t_src.exists():
@@ -837,12 +853,15 @@ class TestTwinApiAndRunner(unittest.TestCase):
             try:
                 summary = app_sim.manager_summary({})
                 self.assertTrue(summary["ok"])
-                self.assertEqual(summary["demo_total"], 11)
-                self.assertEqual(summary["demo_completed"], 10)
+                self.assertEqual(summary["demo_total"], 3)
+                self.assertEqual(summary["demo_completed"], 2)
                 self.assertEqual(summary["demo_failed"], 1)
-                self.assertEqual(summary["app_total"], 11)
-                self.assertEqual(summary["app_completed"], 10)
+                self.assertAlmostEqual(summary["demo_avg_total_s"], 50.0, places=2)
+                self.assertEqual(summary["demo_recent"][0]["total_s"], "60.0")
+                self.assertEqual(summary["app_total"], 3)
+                self.assertEqual(summary["app_completed"], 2)
                 self.assertEqual(summary["app_failed"], 1)
+                self.assertAlmostEqual(summary["app_avg_actual_s"], 35.0, places=2)
 
                 # sim mode endpoints work without hardware
                 self.assertEqual(app_sim.state({})["mode"], "sim")
@@ -897,6 +916,413 @@ class TestTwinApiAndRunner(unittest.TestCase):
                     self.assertEqual(zero_scan["camera_setup"], "eye_in_hand")
                 finally:
                     app_real.close()
+
+    def test_manager_summary_missing_and_corrupt_csvs(self) -> None:
+        d9 = self._import_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_temp_root(tmp)
+            demo = root / "D9" / "demo_log.csv"
+            app_log = root / "D9" / "app_log.csv"
+            demo.unlink()
+            app_log.unlink()
+
+            app = d9.App(root, real=False)
+            try:
+                missing = app.manager_summary({})
+                self.assertTrue(missing["ok"])
+                self.assertEqual(missing["demo_total"], 0)
+                self.assertEqual(missing["app_total"], 0)
+                self.assertIsNone(missing["demo_avg_total_s"])
+
+                demo.write_bytes(b"\xff\xfe\x00\x00corrupt")
+                app_log.write_text("not,valid\x00csv\nbinary", encoding="utf-8")
+                corrupt = app.manager_summary({})
+                self.assertTrue(corrupt["ok"])
+                self.assertEqual(corrupt["demo_total"], 0)
+                self.assertEqual(corrupt["app_total"], 0)
+            finally:
+                app.close()
+
+    def test_unlocked_stop_and_status_while_app_lock_held_and_running(self) -> None:
+        import json
+        import threading
+        import time
+        import urllib.request
+
+        d9 = self._import_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_temp_root(tmp)
+            app = d9.App(root, real=False)
+            server = None
+            srv_thread = None
+            locked_by_test = False
+            try:
+                app.twin_obstacles({"action": "toggle", "id": "obs_auto_1", "enabled": False})
+                orig_apply = app.sim.apply_waypoint
+
+                def slow_apply(wp, joints_deg, *, all_obstacles=None):
+                    time.sleep(0.08)
+                    return orig_apply(wp, joints_deg, all_obstacles=all_obstacles)
+
+                app.sim.apply_waypoint = slow_apply
+                plan = app.twin_plan({
+                    "action": "pick_place",
+                    "object_id": "sim_cyl_1",
+                    "place": {"x_mm": 350.0, "y_mm": -210.0, "z_surface_mm": 0.0},
+                })
+                self.assertTrue(plan["ok"], plan.get("reason"))
+                app.twin_execute({"token": plan["token"], "confirm": True, "estop_ok": True})
+                running = _wait_for_state(app, {"running", "done", "error"})
+                self.assertEqual(running["state"], "running")
+
+                server = d9.make_server(app, port=0)
+                port = server.server_address[1]
+                srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+                srv_thread.start()
+
+                # Explicitly hold app.lock to prove status & stop never block on it
+                app.lock.acquire()
+                locked_by_test = True
+
+                t0 = time.monotonic()
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/twin/run_status", timeout=2.0) as r:
+                    st = json.loads(r.read().decode("utf-8"))
+                self.assertEqual(st["state"], "running")
+                self.assertLess(time.monotonic() - t0, 0.5)
+
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/twin/stop",
+                    data=b"{}",
+                    method="POST",
+                    headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port}"},
+                )
+                t1 = time.monotonic()
+                with urllib.request.urlopen(req, timeout=2.0) as r:
+                    stop_resp = json.loads(r.read().decode("utf-8"))
+                self.assertTrue(stop_resp["ok"])
+                self.assertLess(time.monotonic() - t1, 0.5)
+
+                stopped = _wait_for_state(app, {"stopped", "done", "error"})
+                self.assertEqual(stopped["state"], "stopped")
+            finally:
+                if locked_by_test:
+                    app.lock.release()
+                if server is not None:
+                    server.shutdown()
+                    server.server_close()
+                if srv_thread is not None:
+                    srv_thread.join(timeout=2.0)
+                app.close()
+
+    def test_real_object_change_pauses_and_post_move_stop_and_plan_409(self) -> None:
+        import threading
+        import time
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import robot_io
+        import twin_obstacles
+
+        d9 = self._import_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_temp_root(tmp, camera_setup="eye_to_hand")
+            limits = robot_io.load_limits(root / "D6" / "robot.json")
+            obj_v1 = {
+                "id": "obj_1", "no": 1, "class": "원통", "score": 1.0,
+                "x_mm": 110.0, "y_mm": -210.0, "z_top_mm": 40.0,
+                "height_mm": 40.0, "long_mm": 40.0, "short_mm": 40.0,
+                "size_mm": 40.0, "yaw_deg": 0.0, "round": True, "target": False,
+            }
+            # Shifted pickable object (no auto_obstacles change -> still clear path, but different path!)
+            obj_v2 = {**obj_v1, "x_mm": 135.0, "y_mm": -240.0}
+
+            events = []
+            read_now_calls = {"n": 0}
+            move_started = threading.Event()
+            stop_on_close_leg = {"armed": False}
+            fake_robot = SimpleNamespace(
+                _pose=limits.home_pose,
+                _joints=limits.home_joints_deg,
+                tool_pose=lambda: fake_robot._pose,
+                joints_deg=lambda: fake_robot._joints,
+                close=lambda: None,
+                estop_released=lambda: True,
+                sees_safety=lambda: False,
+            )
+            app_ref = {"app": None}
+
+            fake_gripper = SimpleNamespace(
+                grip=lambda: events.append("grip"),
+                release=lambda: events.append("release"),
+                disconnect=lambda: None,
+            )
+
+            def spy_move_to(robot, lim, pose, speed, xy_free=False):
+                self.assertFalse(xy_free)
+                self.assertLessEqual(speed, lim.speed_max_mm_s)
+                events.append(f"move:{round(pose.z_mm, 1)}")
+                move_started.set()
+                if stop_on_close_leg["armed"] and abs(pose.z_mm - 23.0) < 2.0:
+                    app_ref["app"].twin_stop({})
+                if not stop_on_close_leg["armed"]:
+                    time.sleep(0.015)
+                flange_next = robot_io.to_flange(lim, pose)
+                fake_robot._pose = flange_next
+                rv = __import__("twin_planner")._load_deps(CODE_ROOT)[0]
+                dh = rv.load_dh()
+                to_flange, _ = d9.pick_engine._flange_from_tip(rv, dh, not lim.practice, lim)
+                solved = rv.solve(dh, fake_robot._joints, rv.pose_matrix(rv.pose6(pose)) @ to_flange)
+                if solved is not None:
+                    fake_robot._joints = tuple(float(v) for v in solved)
+
+            scan_calls = {"n": 0}
+
+            def fake_scan(*args, **kwargs):
+                scan_calls["n"] += 1
+                obj = obj_v1 if scan_calls["n"] == 1 else obj_v2
+                return {"objects": [dict(obj)], "auto_obstacles": [], "table_z_mm": 0.0}
+
+            def spy_read_now(real, lim):
+                read_now_calls["n"] += 1
+                return fake_robot._pose, fake_robot._joints
+
+            fake_rio = SimpleNamespace(
+                Pose=robot_io.Pose,
+                SafetyError=robot_io.SafetyError,
+                HOME_TOL_DEG=robot_io.HOME_TOL_DEG,
+                to_tip=robot_io.to_tip,
+                to_flange=robot_io.to_flange,
+                load_limits=lambda p: limits,
+                read_now=spy_read_now,
+                connect=lambda real, lim: fake_robot,
+                move_to=spy_move_to,
+                move_home=lambda r, l: None,
+            )
+            fake_cam = SimpleNamespace(close=lambda: None, check=lambda reconnect=True: True)
+            fake_mod = SimpleNamespace(FIND_BY_HEIGHT=False, CameraSession=lambda: fake_cam)
+            with (
+                patch.object(d9, "_load", return_value=fake_mod),
+                patch.object(d9.pick_engine, "load_robot_io", return_value=fake_rio),
+                patch.object(d9.pick_engine, "connect_gripper", return_value=fake_gripper),
+                patch.object(d9.pick_engine, "gripper_wait_s", return_value=0.0),
+                patch.object(twin_obstacles, "scan_real_scene", side_effect=fake_scan),
+            ):
+                app = d9.App(root, real=True)
+                app_ref["app"] = app
+                try:
+                    app.twin_scan({})
+                    plan = app.twin_plan({
+                        "action": "macro",
+                        "loop_mode": "fixed_sequence",
+                        "steps": [{
+                            "action": "pick_place",
+                            "object_id": "obj_1",
+                            "place": {"x_mm": 350.0, "y_mm": -210.0, "z_surface_mm": 0.0},
+                        }],
+                        "repeat_count": 2,
+                    })
+                    self.assertTrue(plan["ok"], plan.get("reason"))
+                    self.assertEqual(plan["status"], "clear")
+
+                    app.twin_execute({
+                        "token": plan["token"], "confirm": True, "estop_ok": True,
+                        "loop_mode": "fixed_sequence", "repeat_count": 2, "rescan_each_loop": True,
+                    })
+                    self.assertTrue(move_started.wait(timeout=2.0))
+                    # twin_plan must return 409 BUSY while real runner is running without touching read_now
+                    reads_before = read_now_calls["n"]
+                    with self.assertRaises(d9.Reply) as ctx:
+                        app.twin_plan({"action": "pick_place", "object_id": "obj_1", "place": {"x_mm": 350.0, "y_mm": -210.0}})
+                    self.assertEqual(ctx.exception.status, 409)
+                    self.assertEqual(read_now_calls["n"], reads_before)
+
+                    paused = _wait_for_state(app, {"paused_for_confirm", "error", "done"})
+                    self.assertEqual(paused["state"], "paused_for_confirm", paused.get("error"))
+                    self.assertEqual(paused["pending_confirm"]["plan"]["status"], "clear")
+                    # Initial open gripper happened before the first move!
+                    self.assertEqual(events[0], "release")
+                    self.assertIn("grip", events)
+                    self.assertLess(events.index("release"), events.index("grip"))
+
+                    app.twin_stop({})
+                    _wait_for_state(app, {"stopped", "error", "done"})
+
+                    # Now verify post-move stop prevents gripper.grip() from firing
+                    events.clear()
+                    fake_robot._pose = limits.home_pose
+                    fake_robot._joints = limits.home_joints_deg
+                    stop_on_close_leg["armed"] = True
+                    plan2 = app.twin_plan({
+                        "action": "pick_place",
+                        "object_id": "obj_1",
+                        "place": {"x_mm": 350.0, "y_mm": -210.0, "z_surface_mm": 0.0},
+                    })
+                    self.assertTrue(plan2["ok"], plan2.get("reason"))
+                    app.twin_execute({"token": plan2["token"], "confirm": True, "estop_ok": True})
+                    stopped = _wait_for_state(app, {"stopped", "error", "done"})
+                    self.assertEqual(stopped["state"], "stopped")
+                    self.assertNotIn("grip", events)
+                finally:
+                    app.close()
+
+    def test_real_eye_in_hand_auto_home_and_fail_closed_and_toctou_epoch(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import robot_io
+        import twin_obstacles
+        import twin_planner
+
+        d9 = self._import_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) TOCTOU epoch rejection in twin_plan
+            root_sim = _make_temp_root(tmp, camera_setup="eye_to_hand")
+            app_sim = d9.App(root_sim, real=False)
+            try:
+                app_sim.twin_obstacles({"action": "toggle", "id": "obs_auto_1", "enabled": False})
+                orig_plan_req = twin_planner.plan_request
+                issued_holder = {"token": None}
+
+                def racing_plan_request(*args, **kwargs):
+                    res = orig_plan_req(*args, **kwargs)
+                    issued_holder["token"] = res.get("token")
+                    # Simulate concurrent obstacle mutation bumping _scene_epoch mid-plan
+                    with app_sim.twin_state_lock:
+                        app_sim._invalidate_vault_and_bump_epoch_unlocked()
+                    return res
+
+                with patch.object(twin_planner, "plan_request", side_effect=racing_plan_request):
+                    with self.assertRaises(d9.Reply) as ctx:
+                        app_sim.twin_plan({
+                            "action": "pick_place",
+                            "object_id": "sim_cyl_1",
+                            "place": {"x_mm": 350.0, "y_mm": -210.0, "z_surface_mm": 0.0},
+                        })
+                    self.assertEqual(ctx.exception.status, 409)
+                self.assertIsNotNone(issued_holder["token"])
+                self.assertIsNone(app_sim.vault.peek(issued_holder["token"]))
+
+                # Fail-closed when vault.consume returns None inside TwinRunner._run
+                with app_sim.sim._lock:
+                    app_sim.sim._objects = [
+                        {**app_sim.sim._objects[0], "x_mm": 110.0, "y_mm": -210.0},
+                        {**app_sim.sim._objects[1], "x_mm": 120.0, "y_mm": -360.0},
+                    ]
+                fc_plan = app_sim.twin_plan({
+                    "action": "macro",
+                    "loop_mode": "fixed_sequence",
+                    "steps": [{
+                        "action": "pick_place",
+                        "object_id": "sim_cyl_1",
+                        "pick_xy": [110.0, -210.0],
+                        "place": {"x_mm": 350.0, "y_mm": -210.0, "z_surface_mm": 0.0},
+                    }],
+                    "repeat_count": 2,
+                })
+                self.assertTrue(fc_plan["ok"], fc_plan.get("reason"))
+                orig_consume = app_sim._consume_token_checked_unlocked
+                consume_calls = {"n": 0}
+
+                def flaky_consume(tok):
+                    consume_calls["n"] += 1
+                    if consume_calls["n"] == 2:
+                        return None
+                    return orig_consume(tok)
+
+                with patch.object(app_sim, "_consume_token_checked_unlocked", side_effect=flaky_consume):
+                    app_sim.twin_execute({
+                        "token": fc_plan["token"], "confirm": True, "estop_ok": True,
+                        "loop_mode": "fixed_sequence", "repeat_count": 2,
+                        "sim_respawn": True, "sim_auto_continue": True,
+                    })
+                    fc_status = _wait_for_state(app_sim, {"stopped", "error", "done"})
+                    self.assertEqual(fc_status["state"], "stopped")
+            finally:
+                app_sim.close()
+
+            # 2) eye_in_hand mid-loop auto-returns home before rescanning
+            with tempfile.TemporaryDirectory() as tmp2:
+                root_real = _make_temp_root(tmp2, camera_setup="eye_in_hand")
+                limits = robot_io.load_limits(root_real / "D6" / "robot.json")
+                obj_1 = {
+                    "id": "obj_1", "no": 1, "class": "원통", "score": 1.0,
+                    "x_mm": 110.0, "y_mm": -210.0, "z_top_mm": 40.0,
+                    "height_mm": 40.0, "long_mm": 40.0, "short_mm": 40.0,
+                    "size_mm": 40.0, "yaw_deg": 0.0, "round": True, "target": False,
+                }
+                move_home_calls = {"n": 0}
+                fake_robot = SimpleNamespace(
+                    _pose=limits.home_pose,
+                    _joints=limits.home_joints_deg,
+                    tool_pose=lambda: fake_robot._pose,
+                    joints_deg=lambda: fake_robot._joints,
+                    close=lambda: None,
+                    estop_released=lambda: True,
+                    sees_safety=lambda: False,
+                )
+                fake_gripper = SimpleNamespace(grip=lambda: None, release=lambda: None, disconnect=lambda: None)
+
+                def spy_move_to(robot, lim, pose, speed, xy_free=False):
+                    fake_robot._pose = robot_io.to_flange(lim, pose)
+                    rv = __import__("twin_planner")._load_deps(CODE_ROOT)[0]
+                    dh = rv.load_dh()
+                    to_flange, _ = d9.pick_engine._flange_from_tip(rv, dh, not lim.practice, lim)
+                    solved = rv.solve(dh, fake_robot._joints, rv.pose_matrix(rv.pose6(pose)) @ to_flange)
+                    if solved is not None:
+                        fake_robot._joints = tuple(float(v) for v in solved)
+
+                def spy_move_home(robot, lim):
+                    move_home_calls["n"] += 1
+                    fake_robot._pose = lim.home_pose
+                    fake_robot._joints = lim.home_joints_deg
+
+                fake_rio = SimpleNamespace(
+                    Pose=robot_io.Pose,
+                    SafetyError=robot_io.SafetyError,
+                    HOME_TOL_DEG=robot_io.HOME_TOL_DEG,
+                    to_tip=robot_io.to_tip,
+                    to_flange=robot_io.to_flange,
+                    load_limits=lambda p: limits,
+                    read_now=lambda real, lim: (fake_robot._pose, fake_robot._joints),
+                    connect=lambda real, lim: fake_robot,
+                    move_to=spy_move_to,
+                    move_home=spy_move_home,
+                )
+                fake_cam = SimpleNamespace(close=lambda: None, check=lambda reconnect=True: True)
+                fake_mod = SimpleNamespace(FIND_BY_HEIGHT=False, CameraSession=lambda: fake_cam)
+                with (
+                    patch.object(d9, "_load", return_value=fake_mod),
+                    patch.object(d9.pick_engine, "load_robot_io", return_value=fake_rio),
+                    patch.object(d9.pick_engine, "connect_gripper", return_value=fake_gripper),
+                    patch.object(d9.pick_engine, "gripper_wait_s", return_value=0.0),
+                    patch.object(twin_obstacles, "scan_real_scene", return_value={"objects": [dict(obj_1)], "auto_obstacles": [], "table_z_mm": 0.0}),
+                ):
+                    app_real = d9.App(root_real, real=True)
+                    try:
+                        app_real.twin_scan({})
+                        plan = app_real.twin_plan({
+                            "action": "macro",
+                            "loop_mode": "fixed_sequence",
+                            "steps": [{
+                                "action": "pick_place",
+                                "object_id": "obj_1",
+                                "place": {"x_mm": 350.0, "y_mm": -210.0, "z_surface_mm": 0.0},
+                            }],
+                            "repeat_count": 2,
+                        })
+                        self.assertTrue(plan["ok"], plan.get("reason"))
+                        app_real.twin_execute({
+                            "token": plan["token"], "confirm": True, "estop_ok": True,
+                            "loop_mode": "fixed_sequence", "repeat_count": 2, "rescan_each_loop": True,
+                        })
+                        final = _wait_for_state(app_real, {"paused_for_confirm", "done", "error", "stopped"})
+                        self.assertGreaterEqual(move_home_calls["n"], 1)
+                        self.assertNotEqual(final["state"], "error", final.get("error"))
+                        if final["state"] == "paused_for_confirm":
+                            app_real.twin_stop({})
+                            _wait_for_state(app_real, {"stopped", "error", "done"})
+                    finally:
+                        app_real.close()
 
 
 if __name__ == "__main__":
