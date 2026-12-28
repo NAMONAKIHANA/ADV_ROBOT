@@ -1259,7 +1259,7 @@ export function createGizmoController({
           const anchor = new THREE.Vector3(zTarget.x, zTarget.y, zTarget.zTip);
           const vHit = intersectVerticalPlaneThrough(anchor);
           const grabOffsetZ = vHit ? anchor.z - vHit.z : 0;
-          ev.stopPropagation();
+          ev.stopImmediatePropagation();
           startDrag({
             type: "z_arrow",
             target: { ...zTarget },
@@ -1278,7 +1278,7 @@ export function createGizmoController({
           const planeZ = Number(selObs.z_base_mm || tableZ);
           const fHit = intersectTable(planeZ);
           if (fHit) {
-            ev.stopPropagation();
+            ev.stopImmediatePropagation();
             startDrag({
               type: "obs_move",
               obs: { ...selObs },
@@ -1309,7 +1309,7 @@ export function createGizmoController({
             x: selObs.x_mm + opp[0] * cos - opp[1] * sin,
             y: selObs.y_mm + opp[0] * sin + opp[1] * cos,
           };
-          ev.stopPropagation();
+          ev.stopImmediatePropagation();
           startDrag({
             type: "obs_resize",
             obs: { ...selObs },
@@ -1331,7 +1331,7 @@ export function createGizmoController({
           const fHit = intersectTable(vp.z_mm);
           if (fHit) {
             if (typeof callbacks.onSelectViaIndex === "function") callbacks.onSelectViaIndex(vHit.idx);
-            ev.stopPropagation();
+            ev.stopImmediatePropagation();
             startDrag({
               type: "via_move",
               viaIndex: vHit.idx,
@@ -1354,7 +1354,7 @@ export function createGizmoController({
         const cl = clampXYToWorkspace(fHit.x, fHit.y, ws);
         const kind = mode === "add_cylinder" ? "cylinder" : "box";
         const draft = makeNewObstacle(kind, cl.x, cl.y, DEFAULT_OBS_WX, DEFAULT_OBS_WY, DEFAULT_OBS_H, tableZ);
-        ev.stopPropagation();
+        ev.stopImmediatePropagation();
         startDrag({
           type: "footprint",
           kind,
@@ -1566,7 +1566,7 @@ export function createGizmoController({
     finishDrag(true);
   }
 
-  domElement.addEventListener("pointerdown", onPointerDown);
+  domElement.addEventListener("pointerdown", onPointerDown, { capture: true });
   domElement.addEventListener("pointermove", onPointerMove);
   domElement.addEventListener("pointerup", onPointerUp);
   domElement.addEventListener("pointercancel", onDomPointerCancel);
@@ -1574,7 +1574,7 @@ export function createGizmoController({
 
   function dispose() {
     finishDrag(true);
-    domElement.removeEventListener("pointerdown", onPointerDown);
+    domElement.removeEventListener("pointerdown", onPointerDown, { capture: true });
     domElement.removeEventListener("pointermove", onPointerMove);
     domElement.removeEventListener("pointerup", onPointerUp);
     domElement.removeEventListener("pointercancel", onDomPointerCancel);

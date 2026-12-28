@@ -518,7 +518,7 @@ function addPhoto(name, hit, fill, frame, buildStamp) {
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  g.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 3));
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
   g.setIndex(index);
   const map = new THREE.TextureLoader().load(photoUrl(name, frame), (tex) => {
     if (buildStamp !== drawn) {
@@ -1416,7 +1416,7 @@ function restoreRobotPose() {
 // ---- Gizmo 컨트롤러 연결 ----
 const gizmo = createGizmoController({
   scene,
-  camera,
+  camera: eye,
   domElement: renderer.domElement,
   controls,
   getContext: () => ({
