@@ -16,6 +16,8 @@ import robot_io
 from robot_io import Limits, Pose, RealRobot, SafetyError
 
 ROBOT_IP = "192.168.3.10"
+CAMERA_IP = "192.168.23.203"
+CAMERA_TIMEOUT_MS = 1000
 HAND_EYE = Path.home() / "Desktop/opencv/project1/261218/dataset/result/T_tcp_cam.json"
 CALIB_TCP_Z_MM = 112.0
 TOOL_LENGTH_MM = 172.0
@@ -153,13 +155,14 @@ def find_all(depth, intrinsics, t_base_cam):
 def capture():
     from mecheye.area_scan_3d_camera import Camera, CameraIntrinsics, Frame2DAnd3D
 
-    cameras = Camera.discover_cameras()
-    if len(cameras) != 1:
-        raise SafetyError(f"카메라가 {len(cameras)}대 보입니다. 1대일 때만 진행합니다.")
     camera = Camera()
-    status = camera.connect(cameras[0])
-    if not status.is_ok():
-        raise SafetyError(f"카메라 연결 실패: {status.error_description}")
+    if not camera.connect(CAMERA_IP, CAMERA_TIMEOUT_MS).is_ok():
+        cameras = Camera.discover_cameras()
+        if len(cameras) != 1:
+            raise SafetyError(f"카메라가 {len(cameras)}대 보입니다. 1대일 때만 진행합니다.")
+        status = camera.connect(cameras[0])
+        if not status.is_ok():
+            raise SafetyError(f"카메라 연결 실패: {status.error_description}")
     try:
         frame, values = Frame2DAnd3D(), CameraIntrinsics()
         for status in (camera.capture_2d_and_3d(frame), camera.get_camera_intrinsics(values)):
