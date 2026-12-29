@@ -3,9 +3,21 @@
 //   3D 플로팅 확인 버튼(✓ / ▲ / ✕), 실행·일시정지·중단 및 run_status 폴링을 연결한다.
 // - 숫자 입력 없이 클릭과 드래그만으로 전체 작업 흐름이 동작한다.
 
-const POLL_INTERVAL_MS = 250;
+import { classifyDraftPlanAlert } from "./scene_helpers.js";
+
+const POLL_RUNNING_MS = 60;
+const POLL_PAUSED_MS = 250;
 const CONTINUOUS_REPEAT_COUNT = 9999;
 const MAX_SEEDED_VIA_POINTS = 4;
+
+const COORD_KIND_LABELS = {
+  object: "물체",
+  floor: "바닥",
+  obstacle_top: "장애물 위",
+  obstacle: "장애물",
+  via: "경유점",
+  direct: "이동 목표",
+};
 
 const GUIDE_TITLES = {
   pick_place: "물체 옮기기",
@@ -22,7 +34,7 @@ const CONFIRM_APPROVE_TITLE = "새 경로 확정";
 const CONFIRM_APPROVE_BODY = "이 새로운 경로를 확정하고 작업을 이어서 하시겠습니까?";
 const CONFIRM_CANCEL_TITLE = "작업 취소";
 const CONFIRM_CANCEL_BODY = "현재 경로를 취소하고 작업을 정지하시겠습니까?";
-const VIA_EDIT_HINT = "경유점의 바닥 위치나 Z 화살표를 움직여 경로를 수정하세요";
+const VIA_EDIT_HINT = "경유점의 4방향 화살표를 드래그해 경로를 수정하세요";
 
 function $(selector, root = document) {
   return root ? root.querySelector(selector) : null;
@@ -76,23 +88,68 @@ function normalizeViaPoint(pt) {
   };
 }
 
-function extractEditableViaPoints(plan) {
+function midpointViaPoint(a, b) {
+  return normalizeViaPoint({
+    x_mm: (Number(a.x_mm) + Number(b.x_mm)) * 0.5,
+    y_mm: (Number(a.y_mm) + Number(b.y_mm)) * 0.5,
+    z_mm: (Number(a.z_mm) + Number(b.z_mm)) * 0.5,
+  });
+}
+
+function downsampleViaPoints(candidates) {
+  if (candidates.length <= MAX_SEEDED_VIA_POINTS) return candidates;
+  const picked = [];
+  for (let i = 0; i < MAX_SEEDED_VIA_POINTS; i += 1) {
+    const idx = Math.round((i * (candidates.length - 1)) / (MAX_SEEDED_VIA_POINTS - 1));
+    picked.push(candidates[idx]);
+  }
+  return picked;
+}
+
+export function extractEditableViaPoints(plan, stepIndex = null) {
   const safe = Array.isArray(plan?.safe_path) ? plan.safe_path : [];
   if (!safe.length) return [];
-  let candidates = safe.filter((wp) => wp && wp.is_detour);
-  if (!candidates.length && safe.length > 2) {
-    candidates = safe.slice(1, -1).filter((wp) => !wp.gripper_action);
+
+  let stepWps = safe.filter((wp) => wp && typeof wp === "object");
+  if (typeof stepIndex === "number" && stepWps.some((wp) => typeof wp.step_index === "number")) {
+    const filtered = stepWps.filter((wp) => wp.step_index === stepIndex);
+    if (filtered.length === 0) return [];
+    stepWps = filtered;
   }
-  if (!candidates.length) return [];
-  if (candidates.length > MAX_SEEDED_VIA_POINTS) {
-    const picked = [];
-    for (let i = 0; i < MAX_SEEDED_VIA_POINTS; i += 1) {
-      const idx = Math.round((i * (candidates.length - 1)) / (MAX_SEEDED_VIA_POINTS - 1));
-      picked.push(candidates[idx]);
+
+  const closeIdx = stepWps.findIndex((wp) => wp.gripper_action === "close");
+  const openIdx = closeIdx >= 0
+    ? stepWps.findIndex((wp, idx) => idx > closeIdx && wp.gripper_action === "open")
+    : -1;
+
+  let candidates = [];
+  if (closeIdx >= 0 && openIdx > closeIdx) {
+    const carrySlice = stepWps.slice(closeIdx + 1, openIdx);
+    if (carrySlice.length < 2) return [];
+    const carryDetours = carrySlice.filter((wp) => wp.is_detour);
+    if (carryDetours.length > 0) {
+      candidates = carryDetours;
+    } else if (carrySlice.length > 2) {
+      const inner = carrySlice.slice(1, -1).filter((wp) => !wp.gripper_action);
+      candidates = inner.length > 0
+        ? inner
+        : [midpointViaPoint(carrySlice[0], carrySlice[carrySlice.length - 1])];
+    } else {
+      return [midpointViaPoint(carrySlice[0], carrySlice[carrySlice.length - 1])];
     }
-    candidates = picked;
+  } else {
+    const detours = stepWps.filter((wp) => wp.is_detour);
+    if (detours.length > 0) {
+      candidates = detours;
+    } else if (stepWps.length > 2) {
+      candidates = stepWps.slice(1, -1).filter((wp) => !wp.gripper_action);
+    } else if (stepWps.length === 2) {
+      return [midpointViaPoint(stepWps[0], stepWps[1])];
+    }
   }
-  return candidates.map(normalizeViaPoint);
+
+  if (!candidates.length) return [];
+  return downsampleViaPoints(candidates).map(normalizeViaPoint);
 }
 
 function describePlaceSurface(place) {
@@ -148,6 +205,7 @@ export function initOperatorUI(twinScene) {
   const dom = {
     toolBtns: Array.from(document.querySelectorAll("[data-twin-tool]")),
     scanBtn: $("#twin-scan"),
+    gridToggleBtn: $("#twin-grid-toggle"),
     homeBtn: $("#twin-home-btn"),
     simResetBtn: $("#twin-sim-reset"),
     actApprove: $("#twin-act-approve"),
@@ -158,6 +216,11 @@ export function initOperatorUI(twinScene) {
 
     guideTitle: $("#op-guide-title"),
     guideText: $("#op-guide-text"),
+    coordKind: $("#op-coord-kind"),
+    coordSnap: $("#op-coord-snap"),
+    coordX: $("#op-coord-x"),
+    coordY: $("#op-coord-y"),
+    coordZ: $("#op-coord-z"),
     directGripperGroup: $("#op-direct-gripper"),
     gripperBtns: Array.from(document.querySelectorAll("[data-gripper-action]")),
     viaBar: $("#op-via-bar"),
@@ -233,6 +296,7 @@ export function initOperatorUI(twinScene) {
     chosenPlaceId: null,
     obstacles: [],
     selectedObstacleId: null,
+    pinnedCoord: null,
 
     runState: "idle",         // idle | running | paused_for_confirm | done | stopped | error
     runContinuous: false,
@@ -291,6 +355,54 @@ export function initOperatorUI(twinScene) {
     }
   }
 
+  function renderCoordBar(info) {
+    const gridOn = typeof twinScene.isPrecisionGridEnabled === "function"
+      ? Boolean(twinScene.isPrecisionGridEnabled())
+      : false;
+    if (dom.coordSnap) {
+      dom.coordSnap.hidden = !gridOn;
+      dom.coordSnap.textContent = info?.snapped ? "5 mm 스냅 적용" : "5 mm 스냅";
+    }
+    if (!info) {
+      if (dom.coordKind) dom.coordKind.textContent = "좌표 대기";
+      if (dom.coordX) dom.coordX.textContent = "—";
+      if (dom.coordY) dom.coordY.textContent = "—";
+      if (dom.coordZ) dom.coordZ.textContent = "—";
+      return;
+    }
+    if (dom.coordKind) {
+      dom.coordKind.textContent = COORD_KIND_LABELS[info.kind] || String(info.kind || "좌표");
+    }
+    if (dom.coordX) dom.coordX.textContent = fmt1(Number(info.x_mm));
+    if (dom.coordY) dom.coordY.textContent = fmt1(Number(info.y_mm));
+    if (dom.coordZ) dom.coordZ.textContent = fmt1(Number(info.z_mm));
+  }
+
+  function setPinnedCoord(info) {
+    if (!info) {
+      ui.pinnedCoord = null;
+      renderCoordBar(null);
+      return;
+    }
+    ui.pinnedCoord = {
+      kind: info.kind || "direct",
+      x_mm: Number(info.x_mm),
+      y_mm: Number(info.y_mm),
+      z_mm: Number(info.z_mm),
+      snapped: Boolean(info.snapped),
+    };
+    renderCoordBar(ui.pinnedCoord);
+  }
+
+  function syncGridToggleUI(enabled) {
+    const on = Boolean(enabled);
+    if (dom.gridToggleBtn) {
+      dom.gridToggleBtn.classList.toggle("active", on);
+      dom.gridToggleBtn.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+    if (dom.coordSnap) dom.coordSnap.hidden = !on;
+  }
+
   function updateGuideText() {
     if (!dom.guideTitle || !dom.guideText) return;
     const mode = ui.toolMode;
@@ -307,11 +419,11 @@ export function initOperatorUI(twinScene) {
         dom.guideText.textContent = "1단계: 3D 화면에서 옮길 물체를 클릭한 뒤, 놓을 위치를 클릭하세요.";
       }
     } else if (mode === "direct_move") {
-      dom.guideText.textContent = "5mm 격자에서 목표 위치를 클릭하고, 노란 Z 화살표를 위아래로 드래그해 높이를 조절하세요.";
+      dom.guideText.textContent = "목표 위치를 클릭한 뒤, 4방향 화살표를 드래그해 위치와 높이를 조절하세요. 「정밀 격자」를 켜면 5 mm 간격으로 맞춰집니다.";
     } else if (mode === "via_point") {
       dom.guideText.textContent = ui.editingFromDetour
         ? VIA_EDIT_HINT
-        : "작업대 위를 클릭해 경유점을 추가하고, 바닥 위치나 Z 화살표를 움직여 경로를 수정하세요.";
+        : "작업대 위를 클릭해 경유점을 추가하고, 경유점의 4방향 화살표를 드래그해 경로를 수정하세요.";
     } else if (mode === "add_box") {
       dom.guideText.textContent = "작업대 위를 클릭하거나 드래그해 상자 장애물을 배치하세요.";
     } else if (mode === "add_cylinder") {
@@ -412,30 +524,37 @@ export function initOperatorUI(twinScene) {
 
   function updateCollisionCard(plan, extraReason = "") {
     if (!dom.collisionCard) return;
-    const isDetour = plan?.status === "detour_proposed" || Boolean(plan?.collision);
+    const alertKind = classifyDraftPlanAlert(plan);
+    const isReachLimit = alertKind === "reach_limit";
+    const isDetour = alertKind === "detour";
+    const isCollision = alertKind === "collision";
     const isBlocked = plan?.status === "blocked" || (plan && plan.ok === false);
     const hasWarn = Boolean(plan?.warning) || Boolean(extraReason);
 
     if (!plan && !extraReason) {
+      dom.collisionCard.classList.remove("reach-limit");
       dom.collisionCard.hidden = true;
       return;
     }
-    if (!isDetour && !isBlocked && !hasWarn) {
+    if (!isReachLimit && !isDetour && !isCollision && !isBlocked && !hasWarn) {
+      dom.collisionCard.classList.remove("reach-limit");
       dom.collisionCard.hidden = true;
       return;
     }
 
+    dom.collisionCard.classList.toggle("reach-limit", isReachLimit);
     dom.collisionCard.hidden = false;
     if (dom.collisionTitle) {
-      if (isBlocked) dom.collisionTitle.textContent = "경로 차단 · 이동 불가";
+      if (isReachLimit) dom.collisionTitle.textContent = "도달 불가 · 이동 범위 확인";
+      else if (isCollision || isBlocked) dom.collisionTitle.textContent = "경로 차단 · 이동 불가";
       else if (isDetour) dom.collisionTitle.textContent = "충돌 위험 감지 · 우회 경로 제안";
       else dom.collisionTitle.textContent = "확인 필요";
     }
     if (dom.collisionBody) {
       const parts = [];
       if (extraReason) parts.push(extraReason);
-      if (isBlocked && plan?.reason) parts.push(plan.reason);
-      if (Array.isArray(plan?.colliding_obstacles) && plan.colliding_obstacles.length) {
+      if ((isReachLimit || isBlocked) && plan?.reason) parts.push(plan.reason);
+      if (!isReachLimit && Array.isArray(plan?.colliding_obstacles) && plan.colliding_obstacles.length) {
         const names = plan.colliding_obstacles.map((id) => {
           const found = ui.obstacles.find((o) => o.id === id);
           return found?.label || id;
@@ -443,7 +562,7 @@ export function initOperatorUI(twinScene) {
         parts.push(`충돌 장애물: ${names.join(", ")}`);
       }
       if (plan?.warning) parts.push(plan.warning);
-      dom.collisionBody.textContent = parts.join(" · ") || "장애물이 경로와 겹칩니다.";
+      dom.collisionBody.textContent = parts.join(" · ") || (isReachLimit ? "목표 위치가 로봇 이동 범위를 벗어납니다." : "장애물이 경로와 겹칩니다.");
     }
     if (dom.detourSummary) {
       const summaryParts = [];
@@ -534,6 +653,7 @@ export function initOperatorUI(twinScene) {
     ui.draftPlan = null;
     ui.activeTask = null;
     ui.overridePlanToken = null;
+    if (!ui.selectedObject) setPinnedCoord(null);
     updateCollisionCard(null);
     twinScene.clearDraftPlan();
     refreshControls();
@@ -679,6 +799,7 @@ export function initOperatorUI(twinScene) {
           token: ui.pausedConfirmToken,
           confirm: true,
           estop_ok: true,
+          sim_animate: !isRealMode(),
         };
         if (ui.overridePlanToken) body.override_plan_token = ui.overridePlanToken;
         const res = await apiCall("/api/twin/resume", body);
@@ -718,6 +839,7 @@ export function initOperatorUI(twinScene) {
           sim_respawn: !isRealMode() && Boolean(dom.simRespawn?.checked),
           rescan_each_loop: isRealMode() ? Boolean(dom.rescanLoop?.checked) : false,
           sim_auto_continue: !isRealMode() && getSimAutoChecked(),
+          sim_animate: !isRealMode(),
         };
         const res = await apiCall("/api/twin/execute", body);
         if (!res?.ok) {
@@ -746,7 +868,7 @@ export function initOperatorUI(twinScene) {
     const problemStep = stepResults.find((s) => s && (s.status === "detour_proposed" || s.status === "blocked"))
       || stepResults.find((s) => s && s.ok === false);
     ui.editingStepIndex = typeof problemStep?.step_index === "number" ? problemStep.step_index : 0;
-    const seeded = extractEditableViaPoints(ui.draftPlan);
+    const seeded = extractEditableViaPoints(ui.draftPlan, ui.editingStepIndex);
     ui.viaPoints = seeded;
     ui.editingFromDetour = true;
     ui.detourSeededVia = true;
@@ -1287,7 +1409,8 @@ export function initOperatorUI(twinScene) {
 
   function scheduleNextPoll() {
     stopPolling();
-    ui.pollTimer = setTimeout(pollRunStatus, POLL_INTERVAL_MS);
+    const interval = ui.runState === "running" ? POLL_RUNNING_MS : POLL_PAUSED_MS;
+    ui.pollTimer = setTimeout(pollRunStatus, interval);
   }
 
   function formatProgressText(st) {
@@ -1326,7 +1449,7 @@ export function initOperatorUI(twinScene) {
     if (st.state === "running") {
       if (dom.movingBanner) dom.movingBanner.hidden = !isRealMode();
       if (st.current_joints) {
-        twinScene.setLiveRobotState(st.current_joints, st.held_object_id, progressText);
+        twinScene.setLiveRobotState(st.current_joints, st.held_object_id, progressText, st.held_carry_dz_mm);
       }
       setStatusPill("ok", progressText);
       refreshControls();
@@ -1337,7 +1460,7 @@ export function initOperatorUI(twinScene) {
     if (st.state === "paused_for_confirm") {
       if (dom.movingBanner) dom.movingBanner.hidden = true;
       if (st.current_joints) {
-        twinScene.setLiveRobotState(st.current_joints, st.held_object_id, "새 경로 확인 대기");
+        twinScene.setLiveRobotState(st.current_joints, st.held_object_id, "새 경로 확인 대기", st.held_carry_dz_mm);
       }
       const pending = st.pending_confirm;
       if (pending && pending.token !== ui.lastRenderedPendingToken) {
@@ -1489,6 +1612,7 @@ export function initOperatorUI(twinScene) {
       ui.activeTask = null;
       ui.draftPlan = null;
       ui.autoDest = null;
+      setPinnedCoord(null);
       if (dom.autoDestLabel) dom.autoDestLabel.textContent = "놓을 위치를 3D에서 클릭하세요";
       twinScene.setSelectedObjectId(null);
       twinScene.setDirectTargetMarker(null);
@@ -1514,6 +1638,13 @@ export function initOperatorUI(twinScene) {
       landing_obstacle_id: dest.landing_obstacle_id || null,
     };
     setChosenPlace(place, savedId);
+    setPinnedCoord({
+      kind: place.landing_obstacle_id ? "obstacle_top" : "floor",
+      x_mm: place.x_mm,
+      y_mm: place.y_mm,
+      z_mm: place.z_surface_mm,
+      snapped: Boolean(dest.snapped),
+    });
     if (ui.loopMode === "auto_remaining") {
       ui.autoDest = place;
       if (dom.autoDestLabel) {
@@ -1565,11 +1696,25 @@ export function initOperatorUI(twinScene) {
       }
     },
 
+    onCursorCoords: (info) => {
+      if (info) renderCoordBar(info);
+      else renderCoordBar(ui.pinnedCoord);
+    },
+
     onPickObject: (obj) => {
       if (!obj) return;
       ui.selectedObject = obj;
       ui.autoSelectedForLoop = false;
       clearViaPointsState();
+      if (obj.x_mm !== null && obj.x_mm !== undefined && obj.x_mm !== "" && Number.isFinite(Number(obj.x_mm))
+        && obj.y_mm !== null && obj.y_mm !== undefined && obj.y_mm !== "" && Number.isFinite(Number(obj.y_mm))) {
+        const hasTopZ = obj.z_top_mm !== null && obj.z_top_mm !== undefined && obj.z_top_mm !== ""
+          && Number.isFinite(Number(obj.z_top_mm));
+        const zVal = hasTopZ
+          ? Number(obj.z_top_mm)
+          : Number(twinScene.getData()?.table_z_mm ?? 0) + Number(obj.height_mm || 0);
+        setPinnedCoord({ kind: "object", x_mm: obj.x_mm, y_mm: obj.y_mm, z_mm: zVal });
+      }
       if (ui.loopMode === "auto_remaining") {
         updateGuideText();
         twinScene.showNotice("info", "자동 감지 적재 위치(바닥 또는 장애물 윗면)를 클릭하세요.");
@@ -1585,6 +1730,7 @@ export function initOperatorUI(twinScene) {
       if (!pos) return;
       if (ui.detourSeededVia) clearViaPointsState();
       ui.directTarget = normalizeViaPoint(pos);
+      setPinnedCoord({ kind: "direct", ...ui.directTarget, snapped: Boolean(pos.snapped) });
       twinScene.setDirectTargetMarker(ui.directTarget);
       await planTask({
         action: "direct_move",
@@ -1596,14 +1742,18 @@ export function initOperatorUI(twinScene) {
 
     onAddViaPoint: async (pos) => {
       if (!pos) return;
-      ui.viaPoints = [...ui.viaPoints, normalizeViaPoint(pos)];
+      const via = normalizeViaPoint(pos);
+      ui.viaPoints = [...ui.viaPoints, via];
+      setPinnedCoord({ kind: "via", ...via, snapped: Boolean(pos.snapped) });
       updateViaBar();
       await replanActiveTask(true);
     },
 
     onViaPointMoved: async (idx, pos) => {
       if (!pos || idx < 0 || idx >= ui.viaPoints.length) return;
-      ui.viaPoints = ui.viaPoints.map((p, i) => (i === idx ? normalizeViaPoint(pos) : p));
+      const via = normalizeViaPoint(pos);
+      ui.viaPoints = ui.viaPoints.map((p, i) => (i === idx ? via : p));
+      setPinnedCoord({ kind: "via", ...via, snapped: Boolean(pos.snapped) });
       updateViaBar();
       await replanActiveTask(true);
     },
@@ -1645,6 +1795,15 @@ export function initOperatorUI(twinScene) {
   });
   dom.addMacroBtn?.addEventListener("click", addCurrentTaskToMacro);
   dom.scanBtn?.addEventListener("click", handleScan);
+  dom.gridToggleBtn?.addEventListener("click", () => {
+    const current = typeof twinScene.isPrecisionGridEnabled === "function"
+      ? Boolean(twinScene.isPrecisionGridEnabled())
+      : false;
+    const next = !current;
+    if (typeof twinScene.setPrecisionGrid === "function") twinScene.setPrecisionGrid(next);
+    syncGridToggleUI(next);
+    renderCoordBar(ui.pinnedCoord);
+  });
   dom.homeBtn?.addEventListener("click", handlePlanHome);
   dom.simResetBtn?.addEventListener("click", handleSimReset);
 
@@ -1729,6 +1888,8 @@ export function initOperatorUI(twinScene) {
   renderRepeatControls();
   renderStepList();
   renderObstacleList();
+  syncGridToggleUI(typeof twinScene.isPrecisionGridEnabled === "function" ? twinScene.isPrecisionGridEnabled() : false);
+  renderCoordBar(null);
   syncModeVisibility();
   refreshControls();
 

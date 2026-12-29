@@ -285,6 +285,116 @@ def segment_hits_obstacle(
     return dist_sq < thresh_sq - EPS
 
 
+def _closest_on_segment(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, list[np.ndarray]]:
+    ab = b - a
+    denom = float(np.dot(ab, ab))
+    if denom <= 1e-24:
+        return a, [a]
+    t = -float(np.dot(a, ab)) / denom
+    if t <= 0.0:
+        return a, [a]
+    if t >= 1.0:
+        return b, [b]
+    return a + t * ab, [a, b]
+
+
+def _closest_on_triangle(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> tuple[np.ndarray, list[np.ndarray]]:
+    # Ericson Voronoi-region closest-point-to-origin for triangle (a, b, c).
+    ab = b - a
+    ac = c - a
+    ao = -a
+    d1 = float(np.dot(ab, ao))
+    d2 = float(np.dot(ac, ao))
+    if d1 <= 0.0 and d2 <= 0.0:
+        return a, [a]
+
+    bo = -b
+    d3 = float(np.dot(ab, bo))
+    d4 = float(np.dot(ac, bo))
+    if d3 >= 0.0 and d4 <= d3:
+        return b, [b]
+
+    vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0:
+        denom = d1 - d3
+        w = d1 / denom if denom > 1e-24 else 0.0
+        return a + w * ab, [a, b]
+
+    co = -c
+    d5 = float(np.dot(ab, co))
+    d6 = float(np.dot(ac, co))
+    if d6 >= 0.0 and d5 <= d6:
+        return c, [c]
+
+    vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0:
+        denom = d2 - d6
+        w = d2 / denom if denom > 1e-24 else 0.0
+        return a + w * ac, [a, c]
+
+    va = d3 * d6 - d5 * d4
+    if va <= 0.0 and (d4 - d3) >= 0.0 and (d5 - d6) >= 0.0:
+        denom = (d4 - d3) + (d5 - d6)
+        w = (d4 - d3) / denom if denom > 1e-24 else 0.0
+        return b + w * (c - b), [b, c]
+
+    s = va + vb + vc
+    rel_tol = 1e-18 * float(np.dot(ab, ab)) * float(np.dot(ac, ac))
+    if s > max(1e-24, rel_tol) and va >= 0.0 and vb >= 0.0 and vc >= 0.0:
+        inv = 1.0 / s
+        return a + (vb * inv) * ab + (vc * inv) * ac, [a, b, c]
+
+    # Degenerate collinear triangle or tiny negative rounding: best of the three edges.
+    best_v, best_s = _closest_on_segment(a, b)
+    best_d2 = float(np.dot(best_v, best_v))
+    for p0, p1 in ((a, c), (b, c)):
+        cand_v, cand_s = _closest_on_segment(p0, p1)
+        cand_d2 = float(np.dot(cand_v, cand_v))
+        if cand_d2 < best_d2:
+            best_v, best_s, best_d2 = cand_v, cand_s, cand_d2
+    return best_v, best_s
+
+
+def _closest_on_simplex(simplex: list[np.ndarray]) -> tuple[np.ndarray, list[np.ndarray], bool]:
+    k = len(simplex)
+    if k == 1:
+        return simplex[0], simplex, False
+    if k == 2:
+        v, kept = _closest_on_segment(simplex[0], simplex[1])
+        return v, kept, False
+    if k == 3:
+        v, kept = _closest_on_triangle(simplex[0], simplex[1], simplex[2])
+        return v, kept, False
+
+    a, b, c, d = simplex
+    faces = ((a, b, c, d), (a, b, d, c), (a, c, d, b), (b, c, d, a))
+    vol6 = float(np.dot(b - a, np.cross(c - a, d - a)))
+    scale = float(np.linalg.norm(b - a)) * float(np.linalg.norm(c - a)) * float(np.linalg.norm(d - a))
+    degenerate = abs(vol6) <= 1e-12 * max(1.0, scale)
+
+    candidate_faces: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    if degenerate:
+        candidate_faces = [(p, q, r) for p, q, r, _s in faces]
+    else:
+        for p, q, r, s in faces:
+            n = np.cross(q - p, r - p)
+            if float(np.dot(n, s - p)) > 0.0:
+                n = -n
+            if float(np.dot(n, -p)) >= 0.0:
+                candidate_faces.append((p, q, r))
+        if not candidate_faces:
+            return np.zeros(3, dtype=float), simplex, True
+
+    best_v, best_s = _closest_on_triangle(*candidate_faces[0])
+    best_d2 = float(np.dot(best_v, best_v))
+    for p, q, r in candidate_faces[1:]:
+        cand_v, cand_s = _closest_on_triangle(p, q, r)
+        cand_d2 = float(np.dot(cand_v, cand_v))
+        if cand_d2 < best_d2:
+            best_v, best_s, best_d2 = cand_v, cand_s, cand_d2
+    return best_v, best_s, False
+
+
 def _tool_cylinder_hits_obstacle(
     top_pt: np.ndarray,
     bottom_pt: np.ndarray,
@@ -292,20 +402,116 @@ def _tool_cylinder_hits_obstacle(
     obs: dict,
     margin_mm: float = SAFETY_MARGIN_MM,
 ) -> bool:
-    """수직 자세 그리퍼/파지 물체는 평평한 바닥 원기둥으로, 기울어진 자세는 캡슐로 검사한다."""
-    v = bottom_pt - top_pt
+    """수직·기울어진 그리퍼/파지 물체를 평평한 끝단 유한 원기둥으로 취급해 3D GJK로 정확한 최소 거리를 검사한다."""
+    pts = np.vstack([np.asarray(top_pt, dtype=float), np.asarray(bottom_pt, dtype=float)])
+    local, hx, hy, hz, kind = _to_local_pts(pts, obs)
+    a, b = local[0], local[1]
+    r = max(0.0, float(radius_mm))
+    thresh = max(0.0, float(margin_mm))
+    v = b - a
     length = float(np.linalg.norm(v))
-    if length > 1e-6 and abs(float(v[2])) / length > 0.999:
-        z_lo = min(float(top_pt[2]), float(bottom_pt[2]))
-        z_hi = max(float(top_pt[2]), float(bottom_pt[2]))
-        z_base = float(obs["z_base_mm"])
-        z_top = z_base + float(obs["height_mm"])
-        if z_hi <= z_base - margin_mm or z_lo >= z_top + margin_mm:
+    if length <= 1e-9:
+        if thresh <= EPS:
+            return _local_point_dist_sq(a, hx, hy, hz, kind) <= (r + 1e-6) ** 2
+        return _local_point_dist_sq(a, hx, hy, hz, kind) < (r + thresh) ** 2 - EPS
+
+    u = v / length
+    c_mid = 0.5 * (a + b)
+    hl = 0.5 * length
+    if abs(float(u[2])) > 0.999999:
+        z_lo = min(float(a[2]), float(b[2]))
+        z_hi = max(float(a[2]), float(b[2]))
+        dz = max(0.0, z_lo - hz, -hz - z_hi)
+        mx, my = float(c_mid[0]), float(c_mid[1])
+        if kind == "cylinder":
+            d_xy = max(0.0, math.hypot(mx, my) - hx)
+        else:
+            d_xy = math.hypot(max(abs(mx) - hx, 0.0), max(abs(my) - hy, 0.0))
+        d_rad = max(0.0, d_xy - r)
+        dist = math.hypot(d_rad, dz)
+        return dist <= 1e-6 if thresh <= EPS else dist < thresh - EPS
+
+    def supp_cyl(d: np.ndarray) -> np.ndarray:
+        ud = float(np.dot(u, d))
+        axial = hl * u if ud >= 0.0 else -hl * u
+        perp = d - ud * u
+        perp_norm = float(np.linalg.norm(perp))
+        radial = perp * (r / perp_norm) if perp_norm > 1e-12 and r > 0.0 else np.zeros(3, dtype=float)
+        return c_mid + axial + radial
+
+    def supp_obs(d: np.ndarray) -> np.ndarray:
+        sz = hz if float(d[2]) >= 0.0 else -hz
+        if kind == "cylinder":
+            dx, dy = float(d[0]), float(d[1])
+            rho = math.hypot(dx, dy)
+            if rho > 1e-12:
+                return np.array([hx * dx / rho, hx * dy / rho, sz], dtype=float)
+            return np.array([0.0, 0.0, sz], dtype=float)
+        return np.array([
+            hx if float(d[0]) >= 0.0 else -hx,
+            hy if float(d[1]) >= 0.0 else -hy,
+            sz,
+        ], dtype=float)
+
+    def supp_diff(d: np.ndarray) -> np.ndarray:
+        return supp_cyl(d) - supp_obs(-d)
+
+    screen_axes = (
+        np.array([1.0, 0.0, 0.0]),
+        np.array([-1.0, 0.0, 0.0]),
+        np.array([0.0, 1.0, 0.0]),
+        np.array([0.0, -1.0, 0.0]),
+        np.array([0.0, 0.0, 1.0]),
+        np.array([0.0, 0.0, -1.0]),
+        u,
+        -u,
+    )
+    lb = -float("inf")
+    best_axis = u
+    for axis in screen_axes:
+        lb_axis = float(np.dot(supp_diff(-axis), axis))
+        if thresh <= EPS:
+            if lb_axis > 1e-6:
+                return False
+        elif lb_axis >= thresh - EPS:
             return False
-        mid_xy = (0.5 * (top_pt[:2] + bottom_pt[:2])).reshape(1, 2)
-        d_xy = float(_obs_xy_distances(mid_xy, obs)[0])
-        return d_xy < max(0.0, float(radius_mm)) + max(0.0, float(margin_mm)) - EPS
-    return segment_hits_obstacle(top_pt, bottom_pt, radius_mm, obs, margin_mm)
+        if lb_axis > lb:
+            lb = lb_axis
+            best_axis = axis
+
+    # 3D GJK on Minkowski difference C - O with exact separating-plane lower bound.
+    simplex: list[np.ndarray] = [supp_diff(-best_axis)]
+    for _ in range(96):
+        vec, simplex, contains_origin = _closest_on_simplex(simplex)
+        if contains_origin:
+            return True
+        ub = float(np.linalg.norm(vec))
+        if thresh <= EPS:
+            if ub <= 1e-6:
+                return True
+        elif ub < thresh - EPS:
+            return True
+
+        n = vec / ub
+        w = supp_diff(-n)
+        cur_lb = float(np.dot(w, n))
+        if cur_lb > lb:
+            lb = cur_lb
+        if thresh <= EPS:
+            if lb > 1e-6:
+                return False
+        elif lb >= thresh - EPS:
+            return False
+
+        tol = 1e-5 * max(1.0, ub)
+        if ub - lb <= tol:
+            return ub <= 1e-6 if thresh <= EPS else ub < thresh - EPS
+        if len(simplex) >= 4 or any(float(np.linalg.norm(w - s)) <= 1e-10 for s in simplex):
+            return True
+        simplex.append(w)
+
+    # Unconverged after iteration cap: fail safe.
+    return True
 
 
 def _point_inside_obs_xy(x_mm: float, y_mm: float, obs: dict, tol_mm: float = 0.0) -> bool:
@@ -334,6 +540,17 @@ def _gripper_volumes(gripper: dict | None, limits, held_obj: dict | None) -> tup
     protrude = max(0.0, obj_h - grip_d)
     gripper_r = max(0.5 * closed_d + thick, obj_r)
     return length_mm, gripper_r, obj_r, grip_d, protrude
+
+
+def _open_gripper_tiers(gripper: dict | None, limits) -> tuple[float, float, float]:
+    """열린 그리퍼의 2단 원기둥 치수: (jaw_length_mm, jaw_radius_mm, body_radius_mm)."""
+    g = gripper or {}
+    open_d = float(g.get("open_mm", 111.9))
+    closed_d = float(g.get("closed_mm", 35.0))
+    thick = float(g.get("thick_mm", 8.0))
+    raw_jaw_len = g.get("jaw_length_mm", 28.0)
+    jaw_len = float(raw_jaw_len) if raw_jaw_len is not None else 28.0
+    return max(0.0, jaw_len), 0.5 * open_d + thick, 0.5 * closed_d + thick
 
 
 def _point_to_segment_dist_2d(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
@@ -382,7 +599,7 @@ def _rect_hits_obs_xy(corners_4x2: np.ndarray, obs: dict, margin_mm: float = JAW
     return True
 
 
-def check_jaw_clearance(
+def _check_jaw_clearance_detail(
     center_xy: tuple[float, float],
     grip_z_mm: float,
     jaw0_deg: float,
@@ -391,8 +608,8 @@ def check_jaw_clearance(
     *,
     ignore_ids: set[str] | frozenset[str] = frozenset(),
     margin_mm: float = JAW_CLEARANCE_MARGIN_MM,
-) -> str:
-    """3지 턱 열림/닫힘 궤적과 활성 장애물·비목표 물체 간 기하 간섭을 검사한다. 비었으면 ""."""
+) -> tuple[str, list[str]]:
+    """3지 턱 열림/닫힘 궤적과 활성 장애물·비목표 물체 간 기하 간섭 상세(사유, 충돌 ID 목록)를 반환한다."""
     g = gripper or {}
     open_d = float(g.get("open_mm", 111.9))
     closed_d = float(g.get("closed_mm", 35.0))
@@ -408,7 +625,7 @@ def check_jaw_clearance(
         and float(o["z_base_mm"]) < grip_z_mm + jaw_len - EPS
     ]
     if not active:
-        return ""
+        return "", []
 
     jaw_count = 3
     near_open = 0.5 * open_d
@@ -416,6 +633,7 @@ def check_jaw_clearance(
     near_closed = 0.5 * closed_d
     half_w = 0.5 * width
     reasons: list[str] = []
+    hit_ids: list[str] = []
 
     for n in range(jaw_count):
         deg = (jaw0_deg + n * 360.0 / jaw_count + 180.0) % 360.0 - 180.0
@@ -436,10 +654,36 @@ def check_jaw_clearance(
             label = obs.get("label") or obs["id"]
             if _rect_hits_obs_xy(open_rect, obs, margin_mm):
                 reasons.append(f"턱 {n + 1}({deg:.0f}° 방향)이 내려갈 자리에 장애물 '{label}'({obs['id']})이 있습니다")
+                if obs["id"] not in hit_ids:
+                    hit_ids.append(obs["id"])
             elif _rect_hits_obs_xy(sweep_rect, obs, margin_mm):
                 reasons.append(f"턱 {n + 1}({deg:.0f}° 방향)이 닫히는 길에 장애물 '{label}'({obs['id']})이 있습니다")
+                if obs["id"] not in hit_ids:
+                    hit_ids.append(obs["id"])
 
-    return " / ".join(reasons)
+    return " / ".join(reasons), hit_ids
+
+
+def check_jaw_clearance(
+    center_xy: tuple[float, float],
+    grip_z_mm: float,
+    jaw0_deg: float,
+    gripper: dict,
+    obstacles: list[dict],
+    *,
+    ignore_ids: set[str] | frozenset[str] = frozenset(),
+    margin_mm: float = JAW_CLEARANCE_MARGIN_MM,
+) -> str:
+    """3지 턱 열림/닫힘 궤적과 활성 장애물·비목표 물체 간 기하 간섭을 검사한다. 비었으면 ""."""
+    return _check_jaw_clearance_detail(
+        center_xy,
+        grip_z_mm,
+        jaw0_deg,
+        gripper,
+        obstacles,
+        ignore_ids=ignore_ids,
+        margin_mm=margin_mm,
+    )[0]
 
 
 def _check_pose_bounds(rio, limits, pose, speed_mm_s: float) -> str:
@@ -480,6 +724,8 @@ def _check_sample_collisions(
     landing_obs_id: str | None,
     landing_z_mm: float | None,
     margin_mm: float,
+    jaw_len: float = 0.0,
+    body_r: float | None = None,
 ) -> tuple[list[str], list[float] | None]:
     if not active_obs:
         return [], None
@@ -512,12 +758,22 @@ def _check_sample_collisions(
             exempt_tool = True
 
         if not exempt_tool:
-            if _tool_cylinder_hits_obstacle(flange_pos, tip_pos, gripper_r, obs, margin_mm):
-                hit = True
-                candidate_pt = tip_pos
-            elif held_r > 0.0 and _tool_cylinder_hits_obstacle(held_top_pos, bottom_pos, held_r, obs, margin_mm):
-                hit = True
-                candidate_pt = bottom_pos
+            if held_r <= 0.0 and jaw_len > 0.0 and body_r is not None:
+                eff_jaw_len = min(gripper_len, jaw_len)
+                jaw_top_pos = tip_pos - tool_z * eff_jaw_len
+                if _tool_cylinder_hits_obstacle(jaw_top_pos, tip_pos, gripper_r, obs, margin_mm):
+                    hit = True
+                    candidate_pt = tip_pos
+                elif gripper_len > eff_jaw_len + 1e-6 and _tool_cylinder_hits_obstacle(flange_pos, jaw_top_pos, body_r, obs, margin_mm):
+                    hit = True
+                    candidate_pt = jaw_top_pos
+            else:
+                if _tool_cylinder_hits_obstacle(flange_pos, tip_pos, gripper_r, obs, margin_mm):
+                    hit = True
+                    candidate_pt = tip_pos
+                elif held_r > 0.0 and _tool_cylinder_hits_obstacle(held_top_pos, bottom_pos, held_r, obs, margin_mm):
+                    hit = True
+                    candidate_pt = bottom_pos
 
         if not hit:
             for link_idx in range(6):
@@ -580,6 +836,7 @@ def check_linear_segment(
 
     active_obs = [o for o in obstacles if o.get("enabled", True) and o["id"] not in ignore_obs_ids]
     gripper_len, gripper_r, held_r, grip_d, protrude = _gripper_volumes(gripper, limits, held_obj)
+    jaw_len, _, body_r = _open_gripper_tiers(gripper, limits) if held_r <= 0.0 else (0.0, 0.0, None)
 
     seed = np.asarray(start_joints, dtype=float)
     q0 = rv.solve(dh, seed, start_mat @ to_flange)
@@ -618,6 +875,7 @@ def check_linear_segment(
         gripper_len=gripper_len, gripper_r=gripper_r, held_r=held_r,
         grip_d=grip_d, protrude=protrude, is_vertical=is_vertical,
         landing_obs_id=landing_obs_id, landing_z_mm=landing_z_mm, margin_mm=margin_mm,
+        jaw_len=jaw_len, body_r=body_r,
     )
     if hit0:
         return {
@@ -680,6 +938,7 @@ def check_linear_segment(
             gripper_len=gripper_len, gripper_r=gripper_r, held_r=held_r,
             grip_d=grip_d, protrude=protrude, is_vertical=is_vertical,
             landing_obs_id=landing_obs_id, landing_z_mm=landing_z_mm, margin_mm=margin_mm,
+            jaw_len=jaw_len, body_r=body_r,
         )
         joints_seq.append(np.round(q, 3).tolist())
         if hit_ids:
@@ -1555,17 +1814,47 @@ def _plan_pick_place_step(
         if err:
             return {"ok": False, "reason": f"{label} 위치 안전 범위 초과: {err}", "object_id": target_id}, None, None, objects
 
+    obj_z_base = obj_z_top - obj_h
+    support_obs_id = next(
+        (
+            obs["id"]
+            for obs in active_obstacles
+            if _point_inside_obs_xy(float(target_obj["x_mm"]), float(target_obj["y_mm"]), obs, tol_mm=1.0)
+            and abs((float(obs["z_base_mm"]) + float(obs["height_mm"])) - obj_z_base) <= LANDING_Z_TOL_MM
+        ),
+        None,
+    )
+
     jaw0_deg = rot[2] + float(gripper.get("jaw_offset_deg", 0.0))
-    pick_jaw_err = check_jaw_clearance((pick_pose.x_mm, pick_pose.y_mm), pick_z, jaw0_deg, gripper, combined_obs, ignore_ids={target_id})
+    pick_ignore = {target_id}
+    if support_obs_id is not None and pick_z >= obj_z_base - EPS:
+        pick_ignore.add(support_obs_id)
+    pick_jaw_err, pick_jaw_hits = _check_jaw_clearance_detail(
+        (pick_pose.x_mm, pick_pose.y_mm), pick_z, jaw0_deg, gripper, combined_obs, ignore_ids=pick_ignore
+    )
     if pick_jaw_err:
-        return {"ok": False, "reason": f"집기 자리 턱 간섭: {pick_jaw_err}", "object_id": target_id}, None, None, objects
+        return {
+            "ok": False,
+            "reason": f"집기 자리 턱 간섭: {pick_jaw_err}",
+            "colliding_obstacles": pick_jaw_hits,
+            "collision_point": [round(pick_pose.x_mm, 2), round(pick_pose.y_mm, 2), round(pick_z, 2)],
+            "object_id": target_id,
+        }, None, None, objects
 
     place_ignore = {target_id}
     if landing_obs_id is not None and place_z >= z_surface - EPS:
         place_ignore.add(landing_obs_id)
-    place_jaw_err = check_jaw_clearance((place_x, place_y), place_z, jaw0_deg, gripper, combined_obs, ignore_ids=place_ignore)
+    place_jaw_err, place_jaw_hits = _check_jaw_clearance_detail(
+        (place_x, place_y), place_z, jaw0_deg, gripper, combined_obs, ignore_ids=place_ignore
+    )
     if place_jaw_err:
-        return {"ok": False, "reason": f"놓기 자리 턱 간섭: {place_jaw_err}", "object_id": target_id}, None, None, objects
+        return {
+            "ok": False,
+            "reason": f"놓기 자리 턱 간섭: {place_jaw_err}",
+            "colliding_obstacles": place_jaw_hits,
+            "collision_point": [round(place_x, 2), round(place_y, 2), round(place_z, 2)],
+            "object_id": target_id,
+        }, None, None, objects
 
     via_poses = []
     for raw_via in step.get("via_points") or []:
@@ -1631,6 +1920,7 @@ def _plan_pick_place_step(
     chk_down = check_linear_segment(
         dh, to_flange, limits, pick_above_pose, pick_pose, cur_q, combined_obs,
         gripper=gripper, held_obj=None, ignore_obs_ids={target_id},
+        landing_obs_id=support_obs_id, landing_z_mm=obj_z_base if support_obs_id is not None else None,
     )
     if not chk_down["ok"]:
         return {"ok": False, "reason": f"집기 수직 하강 실패: {chk_down['reason']}", "colliding_obstacles": chk_down["colliding_ids"], "collision_point": chk_down["collision_point"], "object_id": target_id}, None, None, objects
@@ -1644,6 +1934,7 @@ def _plan_pick_place_step(
     chk_up = check_linear_segment(
         dh, to_flange, limits, pick_pose, pick_above_pose, cur_q, combined_obs,
         gripper=gripper, held_obj=held_obj, ignore_obs_ids={target_id},
+        landing_obs_id=support_obs_id, landing_z_mm=obj_z_base if support_obs_id is not None else None,
     )
     if not chk_up["ok"]:
         return {"ok": False, "reason": f"집기 수직 상승 실패: {chk_up['reason']}", "colliding_obstacles": chk_up["colliding_ids"], "collision_point": chk_up["collision_point"], "object_id": target_id}, None, None, objects

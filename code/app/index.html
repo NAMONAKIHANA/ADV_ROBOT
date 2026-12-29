@@ -22,6 +22,7 @@
     <symbol id="i-cam" viewBox="0 0 20 20"><path d="M2.5 7a2 2 0 0 1 2-2h2l1.2-1.8h4.6L13.5 5h2a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2z"/><circle cx="10" cy="10.8" r="3"/></symbol>
     <symbol id="i-home" viewBox="0 0 20 20"><path d="M3 9.5L10 3.2l7 6.3"/><path d="M5 8.5V17h10V8.5"/></symbol>
     <symbol id="i-reset" viewBox="0 0 20 20"><path d="M4 10a6 6 0 1 0 1.8-4.2L4 7.5"/><path d="M4 3.5v4h4"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 20 20"><rect x="2.5" y="2.5" width="15" height="15" rx="1"/><path d="M7.5 2.5v15M12.5 2.5v15M2.5 7.5h15M2.5 12.5h15"/></symbol>
   </svg>
 
   <header class="bar" id="app-bar">
@@ -86,6 +87,9 @@
           <button type="button" id="twin-scan" class="view-btn view-btn-primary" title="현재 작업대 장면을 다시 촬영해 인식합니다">
             <svg class="ic"><use href="#i-cam"/></svg><span>장면 촬영</span>
           </button>
+          <button type="button" id="twin-grid-toggle" class="view-btn" aria-pressed="false" title="5 mm 정밀 격자와 격자 교차점 스냅을 켜거나 끕니다">
+            <svg class="ic"><use href="#i-grid"/></svg><span>정밀 격자</span>
+          </button>
           <button type="button" id="twin-all" class="view-btn" title="전체 작업 영역이 보이도록 시점을 맞춥니다">전체 보기</button>
           <button type="button" id="twin-top" class="view-btn" title="작업대를 바로 위에서 내려다봅니다">위에서 보기</button>
           <button type="button" id="twin-home-btn" class="view-btn" title="촬영 대기 자세(홈 자세)를 표시하거나 이동합니다">
@@ -109,6 +113,8 @@
         </button>
       </div>
 
+      <div id="twin-coord-hud" class="twin-coord-hud" aria-hidden="true" hidden><span class="coord-hud-kind"></span><span class="coord-hud-xyz"></span></div>
+
       <div id="twin-notice" class="notice twin-toast" role="status" hidden></div>
 
       <div class="twin-playback" aria-label="경로 미리보기 재생 제어">
@@ -125,6 +131,18 @@
           <div class="op-card-eyebrow">현재 단계 안내</div>
           <h2 id="op-guide-title">물체 옮기기</h2>
           <p id="op-guide-text" class="op-guide-text">3D 화면에서 옮길 물체를 클릭한 뒤, 작업대 위 놓을 위치를 클릭하세요.</p>
+
+          <div id="op-coord-bar" class="op-coord-bar" aria-live="off" aria-label="현재 좌표 읽기 전용 표시">
+            <div class="op-coord-head">
+              <span id="op-coord-kind" class="op-coord-kind">좌표 대기</span>
+              <span id="op-coord-snap" class="op-coord-snap" hidden>5 mm 스냅</span>
+            </div>
+            <div class="op-coord-grid">
+              <div class="op-coord-cell"><span>X mm</span><strong id="op-coord-x">—</strong></div>
+              <div class="op-coord-cell"><span>Y mm</span><strong id="op-coord-y">—</strong></div>
+              <div class="op-coord-cell"><span>Z mm</span><strong id="op-coord-z">—</strong></div>
+            </div>
+          </div>
 
           <div id="op-direct-gripper" class="op-seg" role="group" aria-label="직접 이동 시 그리퍼 동작" hidden>
             <button type="button" class="seg-btn active" data-gripper-action="keep" aria-pressed="true">유지</button>

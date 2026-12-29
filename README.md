@@ -66,6 +66,7 @@ uv run python app.py real
 
 ```bash
 uv run python -m unittest tests/t03_twin_obstacles.py tests/t04_twin_planner.py tests/t05_twin_sim_and_api.py tests/test_camera_session.py
+node --test tests/t06_twin_frontend_helpers.mjs
 uv run python tests/t01_camera_check.py
 uv run python tests/t02_motion_timing.py
 uv run python tests/t11_frame_reuse.py
@@ -85,5 +86,5 @@ uv run --with pytest python -m pytest tests/test_dice_pick.py
 - [ ] 새 홈으로 로봇을 처음 보낼 때 펜던트로 저속 이동하며 주변과 케이블을 확인한다. 아직 실제로 움직여 보지 않았다.
 - [ ] 새 홈에서 빈 작업대 depth를 다시 찍는다.
 - [ ] 위치를 아는 물체로 좌표 오차를 잰다. `offset.json`이 없어 준비 점검 M7이 경고로 나온다.
-- [ ] `t05_twin_sim_and_api.py`의 실패 2건을 정리한다. 하나는 테스트에 옛 홈 높이(320 mm)가 고정돼 있다. 다른 하나는 새 홈에서 220 mm 높이의 벽을 우회하는 경로를 찾지 못한다.
+- [ ] `t05_twin_sim_and_api.py`의 실패 1건(`test_real_eye_in_hand_auto_home_and_fail_closed_and_toctou_epoch`)을 정리한다. 테스트에 옛 홈 높이(320 mm)가 고정돼 있다.
 - [ ] 작업대 전체를 봐야 하면 두 자세에서 찍어 합치는 기능을 만든다. 계산상 98% 정도 보인다.

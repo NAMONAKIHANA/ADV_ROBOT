@@ -1,0 +1,409 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  classifyDraftPlanAlert,
+  computeHeldCenterZ,
+  computeObjectZBase,
+  computeSegmentArrowSpecs,
+  resolveActiveZTargetInfo,
+  selectSequentialPathBadges,
+  snapAndClampPoint3D,
+  snapValueToGrid,
+  stepJointsLerp,
+} from "../app/twin/scene_helpers.js";
+import { extractEditableViaPoints } from "../app/twin/operator_ui.js";
+
+test("computeObjectZBase computes base height on obstacle, floor, and missing z_top_mm", () => {
+  assert.equal(computeObjectZBase({ z_top_mm: 150, height_mm: 40 }, 0), 110);
+  assert.equal(computeObjectZBase({ z_top_mm: 40, height_mm: 40 }, 0), 0);
+  assert.equal(computeObjectZBase({ z_top_mm: 40, height_mm: 40 }, 10), 10);
+  assert.equal(computeObjectZBase({ z_top_mm: 20, height_mm: 40 }, 0), 0);
+  assert.equal(computeObjectZBase({ height_mm: 40 }, 12), 12);
+  assert.equal(computeObjectZBase({ z_top_mm: null, height_mm: 40 }, 12), 12);
+  assert.equal(computeObjectZBase(null, 5), 5);
+});
+
+test("snapValueToGrid snaps to nearest step and avoids -0", () => {
+  assert.equal(snapValueToGrid(124.3, 10), 120);
+  assert.equal(snapValueToGrid(-236.8, 10), -240);
+  assert.equal(Object.is(snapValueToGrid(-2, 10), 0), true);
+  assert.equal(snapValueToGrid(12.6, 5), 15);
+});
+
+test("snapAndClampPoint3D snaps then strictly clamps inside workspaceBox", () => {
+  const ws = [[0, 450], [-480, -100], [15, 320]];
+
+  const lowZ = snapAndClampPoint3D(
+    { x_mm: 124.3, y_mm: -236.8, z_mm: 12.0 },
+    ws,
+    { snap: true, stepMm: 10 },
+  );
+  assert.equal(lowZ.x_mm, 120);
+  assert.equal(lowZ.y_mm, -240);
+  assert.equal(lowZ.z_mm, 15);
+  assert.equal(lowZ.clamped, true);
+  assert.equal(lowZ.clampedX, false);
+  assert.equal(lowZ.clampedY, false);
+  assert.equal(lowZ.clampedZ, true);
+  assert.equal(lowZ.rawX, 124.3);
+  assert.equal(lowZ.rawY, -236.8);
+  assert.equal(lowZ.rawZ, 12.0);
+
+  const edge = snapAndClampPoint3D(
+    { x_mm: 448, y_mm: -96, z_mm: 324 },
+    ws,
+    { snap: true, stepMm: 10 },
+  );
+  assert.equal(edge.x_mm, 450);
+  assert.equal(edge.y_mm, -100);
+  assert.equal(edge.z_mm, 320);
+
+  const over = snapAndClampPoint3D(
+    { x_mm: 458, y_mm: -92, z_mm: 326 },
+    ws,
+    { snap: true, stepMm: 10 },
+  );
+  assert.equal(over.x_mm, 450);
+  assert.equal(over.y_mm, -100);
+  assert.equal(over.z_mm, 320);
+  assert.equal(over.clamped, true);
+  assert.equal(over.clampedX, true);
+  assert.equal(over.clampedY, true);
+  assert.equal(over.clampedZ, true);
+
+  const noSnap = snapAndClampPoint3D(
+    { x_mm: 124.36, y_mm: -236.82, z_mm: 18.24 },
+    ws,
+    { snap: false, stepMm: 10 },
+  );
+  assert.equal(noSnap.x_mm, 124.4);
+  assert.equal(noSnap.y_mm, -236.8);
+  assert.equal(noSnap.z_mm, 18.2);
+  assert.equal(noSnap.clamped, false);
+});
+
+test("resolveActiveZTargetInfo returns only manual obstacles when not running", () => {
+  const manualObs = {
+    id: "obs_m1",
+    source: "manual",
+    x_mm: 200,
+    y_mm: -250,
+    z_base_mm: 0,
+    height_mm: 80,
+  };
+  const autoObs = {
+    id: "obs_a1",
+    source: "auto",
+    x_mm: 100,
+    y_mm: -200,
+    z_base_mm: 0,
+    height_mm: 60,
+  };
+  const viaPoints = [{ x_mm: 150, y_mm: -200, z_mm: 180 }];
+  const directTarget = { x_mm: 250, y_mm: -300, z_mm: 120 };
+
+  assert.equal(
+    resolveActiveZTargetInfo({
+      toolMode: "via_point",
+      tableZ: 0,
+      obstacles: [manualObs],
+      selectedObstacleId: manualObs.id,
+      viaPoints,
+      selectedViaIndex: 0,
+      directTarget,
+      isRunning: false,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveActiveZTargetInfo({
+      toolMode: "direct_move",
+      tableZ: 0,
+      obstacles: [manualObs],
+      selectedObstacleId: manualObs.id,
+      viaPoints,
+      directTarget,
+      isRunning: false,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveActiveZTargetInfo({
+      toolMode: "edit",
+      tableZ: 0,
+      obstacles: [autoObs],
+      selectedObstacleId: null,
+      viaPoints,
+      selectedViaIndex: 0,
+      directTarget,
+      isRunning: false,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveActiveZTargetInfo({
+      toolMode: "edit",
+      tableZ: 0,
+      obstacles: [autoObs],
+      selectedObstacleId: autoObs.id,
+      viaPoints,
+      directTarget,
+      isRunning: false,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveActiveZTargetInfo({
+      toolMode: "edit",
+      tableZ: 0,
+      obstacles: [manualObs],
+      selectedObstacleId: manualObs.id,
+      isRunning: true,
+    }),
+    null,
+  );
+
+  for (const mode of ["edit", "add_box", "add_cylinder"]) {
+    const info = resolveActiveZTargetInfo({
+      toolMode: mode,
+      tableZ: 5,
+      obstacles: [manualObs],
+      selectedObstacleId: manualObs.id,
+      isRunning: false,
+    });
+    assert.deepEqual(info, {
+      type: "obstacle",
+      obs: manualObs,
+      x: 200,
+      y: -250,
+      zTip: 80,
+      zBase: 5,
+      labelText: "높이 80 mm",
+    });
+  }
+});
+
+test("classifyDraftPlanAlert distinguishes reach_limit, collision, detour, and none", () => {
+  assert.equal(
+    classifyDraftPlanAlert({
+      status: "blocked",
+      collision: false,
+      colliding_obstacles: [],
+      collision_point: [100, -200, 300],
+    }),
+    "reach_limit",
+  );
+  assert.equal(
+    classifyDraftPlanAlert({
+      status: "blocked",
+      collision: true,
+      colliding_obstacles: ["obs_1"],
+    }),
+    "collision",
+  );
+  assert.equal(
+    classifyDraftPlanAlert({
+      status: "blocked",
+      collision: false,
+      colliding_obstacles: ["obs_1"],
+    }),
+    "collision",
+  );
+  assert.equal(
+    classifyDraftPlanAlert({
+      status: "detour_proposed",
+      collision: true,
+      colliding_obstacles: ["obs_1"],
+    }),
+    "detour",
+  );
+  assert.equal(
+    classifyDraftPlanAlert({
+      status: "detour_proposed",
+      collision: false,
+      colliding_obstacles: [],
+    }),
+    "none",
+  );
+  assert.equal(classifyDraftPlanAlert({ status: "clear" }), "none");
+  assert.equal(classifyDraftPlanAlert(null), "none");
+});
+
+test("computeSegmentArrowSpecs handles short, medium, and long segments", () => {
+  assert.deepEqual(computeSegmentArrowSpecs([0, 0, 0], [10, 0, 0]), []);
+
+  const mid = computeSegmentArrowSpecs([0, 0, 0], [50, 0, 0]);
+  assert.equal(mid.length, 1);
+  assert.deepEqual(mid[0].pos, [25, 0, 0]);
+  assert.deepEqual(mid[0].dir, [1, 0, 0]);
+
+  const long = computeSegmentArrowSpecs(
+    { x_mm: 0, y_mm: 0, z_mm: 0 },
+    { x_mm: 0, y_mm: 250, z_mm: 0 },
+    80,
+    12,
+  );
+  assert.equal(long.length, 3);
+  assert.ok(Math.abs(long[0].pos[1] - 62.5) < 1e-6);
+  assert.ok(Math.abs(long[1].pos[1] - 125.0) < 1e-6);
+  assert.ok(Math.abs(long[2].pos[1] - 187.5) < 1e-6);
+  for (const spec of long) {
+    assert.deepEqual(spec.dir, [0, 1, 0]);
+  }
+});
+
+test("selectSequentialPathBadges assigns contiguous numbers and offsets stacked gripper points", () => {
+  const safeWps = [
+    { x_mm: 0, y_mm: -200, z_mm: 220 },
+    { x_mm: 120, y_mm: -200, z_mm: 180 },
+    { x_mm: 120, y_mm: -200, z_mm: 40, gripper_action: "close" },
+    { x_mm: 120, y_mm: -200, z_mm: 180 },
+    { x_mm: 280, y_mm: -200, z_mm: 180 },
+    { x_mm: 280, y_mm: -200, z_mm: 40, gripper_action: "open" },
+    { x_mm: 280, y_mm: -200, z_mm: 180 },
+  ];
+  const badges = selectSequentialPathBadges(safeWps);
+  assert.ok(badges.length >= 4);
+  badges.forEach((b, i) => {
+    assert.equal(b.seq, i + 1);
+  });
+
+  const closeBadge = badges.find((b) => b.index === 2);
+  const abovePickBadge = badges.find((b) => b.index === 1);
+  const openBadge = badges.find((b) => b.index === 5);
+  assert.ok(closeBadge && closeBadge.isGripper);
+  assert.ok(openBadge && openBadge.isGripper);
+  assert.ok(abovePickBadge);
+  assert.notDeepEqual(closeBadge.badgeOffset, [0, 0, 0]);
+  assert.notDeepEqual(closeBadge.badgeOffset, abovePickBadge.badgeOffset);
+});
+
+test("stepJointsLerp converges smoothly and computeHeldCenterZ preserves tip offset", () => {
+  const start = [0, 0, 0, 0, 0, 0];
+  const target = [10, -20, 30, 0, 0, 0];
+  const step1 = stepJointsLerp(start, target, 1 / 60, 18);
+  assert.equal(step1.done, false);
+  assert.ok(step1.joints[0] > 0 && step1.joints[0] < 10);
+  assert.ok(step1.joints[1] < 0 && step1.joints[1] > -20);
+
+  let cur = start;
+  let done = false;
+  for (let i = 0; i < 120; i += 1) {
+    const r = stepJointsLerp(cur, target, 1 / 60, 18);
+    cur = r.joints;
+    done = r.done;
+    if (done) break;
+  }
+  assert.equal(done, true);
+  assert.deepEqual(cur, target);
+
+  assert.equal(computeHeldCenterZ(133, 40, 17), 130);
+});
+
+test("extractEditableViaPoints ignores approach detours and returns one midpoint on clear carry leg", () => {
+  const plan = {
+    safe_path: [
+      { label: "집기 위", x_mm: 100, y_mm: -200, z_mm: 180, step_index: 0 },
+      { label: "우회 경유(접근)", x_mm: 60, y_mm: -140, z_mm: 240, is_detour: true, step_index: 0 },
+      { label: "집기(닫기)", x_mm: 100, y_mm: -200, z_mm: 40, gripper_action: "close", step_index: 0 },
+      { label: "집기 후 상승", x_mm: 100, y_mm: -200, z_mm: 180, step_index: 0 },
+      { label: "놓기 위", x_mm: 300, y_mm: -280, z_mm: 200, step_index: 0 },
+      { label: "놓기(열기)", x_mm: 300, y_mm: -280, z_mm: 40, gripper_action: "open", step_index: 0 },
+      { label: "놓기 후 상승", x_mm: 300, y_mm: -280, z_mm: 200, step_index: 0 },
+    ],
+  };
+
+  assert.deepEqual(extractEditableViaPoints(plan, 0), [
+    { x_mm: 200, y_mm: -240, z_mm: 190 },
+  ]);
+});
+
+test("extractEditableViaPoints returns only carry-leg detour points for pick_place", () => {
+  const plan = {
+    safe_path: [
+      { label: "집기 위", x_mm: 100, y_mm: -200, z_mm: 180, step_index: 0 },
+      { label: "접근 우회", x_mm: 50, y_mm: -120, z_mm: 250, is_detour: true, step_index: 0 },
+      { label: "집기(닫기)", x_mm: 100, y_mm: -200, z_mm: 40, gripper_action: "close", step_index: 0 },
+      { label: "집기 후 상승", x_mm: 100, y_mm: -200, z_mm: 180, step_index: 0 },
+      { label: "운반 우회 1", x_mm: 180, y_mm: -220, z_mm: 260, is_detour: true, step_index: 0 },
+      { label: "운반 우회 2", x_mm: 240, y_mm: -240, z_mm: 240, is_detour: true, step_index: 0 },
+      { label: "놓기 위", x_mm: 300, y_mm: -260, z_mm: 180, step_index: 0 },
+      { label: "놓기(열기)", x_mm: 300, y_mm: -260, z_mm: 40, gripper_action: "open", step_index: 0 },
+      { label: "놓기 후 상승", x_mm: 300, y_mm: -260, z_mm: 180, step_index: 0 },
+    ],
+  };
+
+  assert.deepEqual(extractEditableViaPoints(plan, 0), [
+    { x_mm: 180, y_mm: -220, z_mm: 260 },
+    { x_mm: 240, y_mm: -240, z_mm: 240 },
+  ]);
+});
+
+test("extractEditableViaPoints returns single midpoint on clear pick_place and filters by stepIndex", () => {
+  const plan = {
+    safe_path: [
+      { label: "집기 위", x_mm: 100, y_mm: -200, z_mm: 180, step_index: 0 },
+      { label: "집기(닫기)", x_mm: 100, y_mm: -200, z_mm: 40, gripper_action: "close", step_index: 0 },
+      { label: "집기 후 상승", x_mm: 100, y_mm: -200, z_mm: 180, step_index: 0 },
+      { label: "놓기 위", x_mm: 300, y_mm: -200, z_mm: 180, step_index: 0 },
+      { label: "놓기(열기)", x_mm: 300, y_mm: -200, z_mm: 40, gripper_action: "open", step_index: 0 },
+      { label: "놓기 후 상승", x_mm: 300, y_mm: -200, z_mm: 180, step_index: 0 },
+      { label: "집기 위", x_mm: 200, y_mm: -300, z_mm: 160, step_index: 1 },
+      { label: "집기(닫기)", x_mm: 200, y_mm: -300, z_mm: 40, gripper_action: "close", step_index: 1 },
+      { label: "집기 후 상승", x_mm: 200, y_mm: -300, z_mm: 160, step_index: 1 },
+      { label: "놓기 위", x_mm: 400, y_mm: -340, z_mm: 220, step_index: 1 },
+      { label: "놓기(열기)", x_mm: 400, y_mm: -340, z_mm: 40, gripper_action: "open", step_index: 1 },
+      { label: "놓기 후 상승", x_mm: 400, y_mm: -340, z_mm: 220, step_index: 1 },
+    ],
+  };
+
+  assert.deepEqual(extractEditableViaPoints(plan, 0), [
+    { x_mm: 200, y_mm: -200, z_mm: 180 },
+  ]);
+  assert.deepEqual(extractEditableViaPoints(plan, 1), [
+    { x_mm: 300, y_mm: -320, z_mm: 190 },
+  ]);
+  assert.deepEqual(extractEditableViaPoints(plan, 99), []);
+});
+
+test("extractEditableViaPoints returns single midpoint on clear 2-point direct_move", () => {
+  const plan = {
+    safe_path: [
+      { label: "현재 위치", x_mm: 120, y_mm: -200, z_mm: 150 },
+      { label: "이동 목표", x_mm: 280, y_mm: -320, z_mm: 210 },
+    ],
+  };
+
+  assert.deepEqual(extractEditableViaPoints(plan), [
+    { x_mm: 200, y_mm: -260, z_mm: 180 },
+  ]);
+});
+
+test("extractEditableViaPoints preserves carry-leg custom vias and direct_move detours", () => {
+  const carryViaPlan = {
+    safe_path: [
+      { label: "집기 위", x_mm: 100, y_mm: -200, z_mm: 180 },
+      { label: "집기(닫기)", x_mm: 100, y_mm: -200, z_mm: 40, gripper_action: "close" },
+      { label: "집기 후 상승", x_mm: 100, y_mm: -200, z_mm: 180 },
+      { label: "경유점 1", x_mm: 190, y_mm: -250, z_mm: 230 },
+      { label: "놓기 위", x_mm: 300, y_mm: -200, z_mm: 180 },
+      { label: "놓기(열기)", x_mm: 300, y_mm: -200, z_mm: 40, gripper_action: "open" },
+      { label: "놓기 후 상승", x_mm: 300, y_mm: -200, z_mm: 180 },
+    ],
+  };
+  assert.deepEqual(extractEditableViaPoints(carryViaPlan), [
+    { x_mm: 190, y_mm: -250, z_mm: 230 },
+  ]);
+
+  const directDetourPlan = {
+    safe_path: [
+      { label: "시작", x_mm: 100, y_mm: -200, z_mm: 150 },
+      { label: "우회", x_mm: 200, y_mm: -260, z_mm: 250, is_detour: true },
+      { label: "도착", x_mm: 300, y_mm: -200, z_mm: 150 },
+    ],
+  };
+  assert.deepEqual(extractEditableViaPoints(directDetourPlan), [
+    { x_mm: 200, y_mm: -260, z_mm: 250 },
+  ]);
+});

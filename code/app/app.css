@@ -366,6 +366,19 @@ p { margin: 0; }
   transition: background-color 130ms ease, border-color 130ms ease;
 }
 .view-btn:hover:not(:disabled) { background: #edf4f6; border-color: var(--accent); }
+.view-btn.active,
+.view-btn[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  box-shadow: 0 2px 6px rgba(15, 108, 128, 0.28);
+}
+.view-btn.active:hover:not(:disabled),
+.view-btn[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: #fff;
+}
 .view-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 .view-btn-primary {
   background: var(--shell);
@@ -469,6 +482,38 @@ p { margin: 0; }
 .act-edit svg { stroke: #1f2937; fill: #1f2937; stroke-width: 1.5; }
 .act-reject { background: var(--act-red); }
 .act-reject svg { stroke: #ffffff; }
+
+/* 3D 커서·드래그 실시간 좌표 HUD (읽기 전용) */
+.twin-coord-hud {
+  position: absolute;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.24rem 0.56rem;
+  border-radius: 6px;
+  background: rgba(12, 43, 54, 0.88);
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 6px 16px rgba(10, 25, 32, 0.24);
+  font-size: 0.76rem;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  backdrop-filter: blur(6px);
+}
+.coord-hud-kind {
+  padding: 0.08rem 0.36rem;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.16);
+  color: #bae6fd;
+  font-weight: 700;
+}
+.coord-hud-xyz {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
 
 /* 3D 캔버스 안 떠 있는 알림 토스트 (기존 twin.js가 className을 덮어써도 유지) */
 #twin-notice.notice,
@@ -602,12 +647,79 @@ p { margin: 0; }
   color: var(--ink-2);
 }
 
+/* 읽기 전용 현재/고정 좌표 바 */
+.op-coord-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+  padding: 0.48rem 0.6rem;
+  border-radius: 7px;
+  border: 1px solid var(--line-soft);
+  background: rgba(255, 255, 255, 0.88);
+  font-variant-numeric: tabular-nums;
+}
+.op-coord-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  font-size: 0.76rem;
+}
+.op-coord-kind {
+  font-weight: 700;
+  color: var(--shell);
+}
+.op-coord-snap {
+  padding: 0.08rem 0.42rem;
+  border-radius: 999px;
+  background: #dff3f7;
+  border: 1px solid #8ac5d1;
+  color: #0b4f5d;
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.op-coord-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.32rem;
+}
+.op-coord-cell {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem;
+  padding: 0.24rem 0.44rem;
+  border-radius: 5px;
+  border: 1px solid var(--line-soft);
+  background: #f6f9fa;
+  font-size: 0.76rem;
+}
+.op-coord-cell span {
+  color: var(--ink-2);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.op-coord-cell strong {
+  color: var(--ink);
+  font-size: 0.84rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 /* 충돌 경고 카드 */
 .op-collision-card {
   background: #fef2f2;
   border: 2px solid #dc2626;
   color: #7f1d1d;
   animation: collision-pulse 1.8s ease-in-out infinite;
+}
+.op-collision-card.reach-limit {
+  background: #fff7ed;
+  border-color: #d97706;
+  color: #7c2d12;
+  animation: none;
 }
 @keyframes collision-pulse {
   0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.22); }
@@ -624,6 +736,9 @@ p { margin: 0; }
   gap: 0.45rem;
   color: #b91c1c;
 }
+.op-collision-card.reach-limit .op-collision-head {
+  color: #b45309;
+}
 .op-collision-head .ic { width: 1.25rem; height: 1.25rem; }
 .op-collision-body { font-size: 0.88rem; }
 .op-detour-summary {
@@ -634,6 +749,10 @@ p { margin: 0; }
   font-size: 0.84rem;
   font-weight: 600;
   color: #7f1d1d;
+}
+.op-collision-card.reach-limit .op-detour-summary {
+  border-color: #fed7aa;
+  color: #7c2d12;
 }
 
 /* 세그먼트 토글 */
@@ -1184,3 +1303,4 @@ dialog h2 { margin-bottom: 0.65rem; font-size: 1.18rem; }
   background: #e8f4f7;
 }
 #op-guide-text { min-height: 3.2em; }
+.op-sidebar-scroll > * { flex-shrink: 0; }
