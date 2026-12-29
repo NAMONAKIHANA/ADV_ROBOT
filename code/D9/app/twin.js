@@ -6,6 +6,14 @@ import * as THREE from "three";
 import { OrbitControls } from "./vendor/OrbitControls.js";
 import { createGizmoController } from "./twin/gizmo.js";
 import { initOperatorUI } from "./twin/operator_ui.js";
+import {
+  classifyDraftPlanAlert,
+  computeHeldCenterZ,
+  computeObjectZBase,
+  computeSegmentArrowSpecs,
+  selectSequentialPathBadges,
+  stepJointsLerp,
+} from "./twin/scene_helpers.js";
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);  // 로봇 베이스처럼 Z가 위
 
@@ -50,6 +58,9 @@ const scrubInput = document.getElementById("twin-scrub");
 const speedBtn = document.getElementById("twin-speed");
 const statusPill = document.getElementById("twin-status-pill");
 const operatorViewEl = document.getElementById("view-operator");
+const coordHudEl = document.getElementById("twin-coord-hud");
+const coordHudKindEl = coordHudEl?.querySelector(".coord-hud-kind") || null;
+const coordHudXyzEl = coordHudEl?.querySelector(".coord-hud-xyz") || null;
 
 const reducedMotionQuery = typeof window.matchMedia === "function"
   ? window.matchMedia("(prefers-reduced-motion: reduce)")
@@ -72,6 +83,8 @@ controls.enableZoom = true;  // 전체 화면 작업자 스테이지는 페이�
 
 // ---- 장면 레이어 그룹 ----
 const worldGroup = new THREE.Group();
+const precisionGridGroup = new THREE.Group();
+precisionGridGroup.visible = false;
 const robotLinksGroup = new THREE.Group();  // model.links 캐시 전용 (리빌드 시 dispose 금지)
 const robotAttachGroup = new THREE.Group(); // 그리퍼, 툴 끝, 손목 카메라
 const objectsGroup = new THREE.Group();
@@ -82,6 +95,7 @@ const legacyPathGroup = new THREE.Group();
 const nearOnlyGroup = new THREE.Group();
 scene.add(
   worldGroup,
+  precisionGridGroup,
   robotLinksGroup,
   robotAttachGroup,
   objectsGroup,
@@ -103,7 +117,7 @@ let seen = [];
 let tool = null;
 let gripper = null;
 let wristCam = null;
-let heldById = new Map();  // object.id -> { mesh, text, badge, at, yaw, up, homeInv }
+let heldById = new Map();  // object.id -> { mesh, text, badge, at, yaw, up, height, homeInv }
 let objectMeshes = [];
 let obstacleMeshes = [];
 let obstacleVisuals = new Map();  // obs.id -> { mesh, edge, warnBox }
@@ -136,7 +150,22 @@ let callbacks = {};
 let loading = Promise.resolve();
 let currentJawR = null;
 let liveHeldId = null;
+let liveDisplayJoints = null;
+let liveTargetJoints = null;
+let liveInterpActive = false;
+let liveLabelText = null;
+let liveHeldCarryDz = 17;
+let precisionGridEnabled = false;
 let isRunning = false;
+
+const COORD_KIND_LABELS = {
+  object: "물체",
+  floor: "바닥",
+  obstacle_top: "장애물 위",
+  obstacle: "장애물",
+  via: "경유점",
+  direct: "이동 목표",
+};
 
 const tipFrame = new THREE.Matrix4();
 const scratchMat = new THREE.Matrix4();
@@ -275,8 +304,39 @@ function updateFloatingOverlay() {
   gizmo.projectToOverlay(detourAnchor, pathActionsEl, { stageEl });
 }
 
+function updateCoordHud(info) {
+  if (!coordHudEl) return;
+  if (!info || !isStageVisible() || !stageEl) {
+    coordHudEl.hidden = true;
+    return;
+  }
+  const kindText = COORD_KIND_LABELS[info.kind] || String(info.kind || "");
+  const snapSuffix = info.snapped ? " · 스냅" : "";
+  const xyzText = `X ${Number(info.x_mm).toFixed(1)} · Y ${Number(info.y_mm).toFixed(1)} · Z ${Number(info.z_mm).toFixed(1)} mm${snapSuffix}`;
+  if (coordHudKindEl) coordHudKindEl.textContent = kindText;
+  if (coordHudXyzEl) coordHudXyzEl.textContent = xyzText;
+  if (!coordHudKindEl && !coordHudXyzEl) {
+    coordHudEl.textContent = `${kindText} ${xyzText}`.trim();
+  }
+  coordHudEl.hidden = false;
+  const rect = stageEl.getBoundingClientRect();
+  const relX = Number(info.clientX) - rect.left;
+  const relY = Number(info.clientY) - rect.top;
+  const hudW = coordHudEl.offsetWidth || 210;
+  const hudH = coordHudEl.offsetHeight || 28;
+  let left = relX + 16;
+  let top = relY + 18;
+  if (left + hudW > rect.width - 8) left = relX - hudW - 14;
+  if (top + hudH > rect.height - 8) top = relY - hudH - 14;
+  left = Math.max(8, Math.min(Math.max(8, rect.width - hudW - 8), left));
+  top = Math.max(8, Math.min(Math.max(8, rect.height - hudH - 8), top));
+  coordHudEl.style.left = `${left.toFixed(1)}px`;
+  coordHudEl.style.top = `${top.toFixed(1)}px`;
+}
+
 function render() {
   if (!isStageVisible()) return;
+  gizmo.updateCameraFacing();
   renderer.render(scene, eye);
   updateFloatingOverlay();
 }
@@ -373,6 +433,91 @@ function buildWorkspace(d, z0) {
   plate.position.set((x[0] + x[1]) * 0.5 - 120, (y[0] + y[1]) * 0.5, z0 - 0.8);
   worldGroup.add(plate);
   worldGroup.add(new THREE.AxesHelper(180), label("로봇 베이스 (0, 0, 0)", new THREE.Vector3(0, -110, 75), COLORS.robot, 13));
+}
+
+function buildPrecisionGrid(d, z0) {
+  disposeGroup(precisionGridGroup);
+  precisionGridGroup.visible = precisionGridEnabled;
+  if (!d || !Array.isArray(d.box) || d.box.length < 3) return;
+  const x0 = Math.min(Number(d.box[0][0]), Number(d.box[0][1]));
+  const x1 = Math.max(Number(d.box[0][0]), Number(d.box[0][1]));
+  const y0 = Math.min(Number(d.box[1][0]), Number(d.box[1][1]));
+  const y1 = Math.max(Number(d.box[1][0]), Number(d.box[1][1]));
+  if (![x0, x1, y0, y1, z0].every(Number.isFinite)) return;
+
+  const gz = z0 + 0.9;
+  const minorPos = [];
+  const majorPos = [];
+
+  const ixStart = Math.ceil(x0 / 10);
+  const ixEnd = Math.floor(x1 / 10);
+  for (let ix = ixStart; ix <= ixEnd; ix += 1) {
+    const gx = ix * 10;
+    const dst = ix % 5 === 0 ? majorPos : minorPos;
+    dst.push(gx, y0, gz, gx, y1, gz);
+  }
+
+  const iyStart = Math.ceil(y0 / 10);
+  const iyEnd = Math.floor(y1 / 10);
+  for (let iy = iyStart; iy <= iyEnd; iy += 1) {
+    const gy = iy * 10;
+    const dst = iy % 5 === 0 ? majorPos : minorPos;
+    dst.push(x0, gy, gz, x1, gy, gz);
+  }
+
+  if (minorPos.length > 0) {
+    const minorGeo = new THREE.BufferGeometry();
+    minorGeo.setAttribute("position", new THREE.Float32BufferAttribute(minorPos, 3));
+    const minorLines = new THREE.LineSegments(
+      minorGeo,
+      new THREE.LineBasicMaterial({ color: "#94a3b8", transparent: true, opacity: 0.45 }),
+    );
+    minorLines.renderOrder = 2;
+    precisionGridGroup.add(minorLines);
+  }
+
+  if (majorPos.length > 0) {
+    const majorGeo = new THREE.BufferGeometry();
+    majorGeo.setAttribute("position", new THREE.Float32BufferAttribute(majorPos, 3));
+    const majorLines = new THREE.LineSegments(
+      majorGeo,
+      new THREE.LineBasicMaterial({ color: "#475569", transparent: true, opacity: 0.78 }),
+    );
+    majorLines.renderOrder = 3;
+    precisionGridGroup.add(majorLines);
+  }
+
+  const border = line(
+    [
+      new THREE.Vector3(x0, y0, gz + 0.1),
+      new THREE.Vector3(x1, y0, gz + 0.1),
+      new THREE.Vector3(x1, y1, gz + 0.1),
+      new THREE.Vector3(x0, y1, gz + 0.1),
+      new THREE.Vector3(x0, y0, gz + 0.1),
+    ],
+    "#0f6c80",
+    false,
+    { opacity: 0.9, renderOrder: 4 },
+  );
+  precisionGridGroup.add(border);
+
+  const tickOpts = { bg: "rgba(255,255,255,0.88)", padX: 10, minW: 36, renderOrder: 10 };
+  const mxStart = Math.ceil(x0 / 50);
+  const mxEnd = Math.floor(x1 / 50);
+  for (let mx = mxStart; mx <= mxEnd; mx += 1) {
+    const gx = mx * 50;
+    precisionGridGroup.add(label(String(gx), new THREE.Vector3(gx, y0 - 26, gz + 2), "#334155", 10, tickOpts));
+  }
+  const myStart = Math.ceil(y0 / 50);
+  const myEnd = Math.floor(y1 / 50);
+  for (let my = myStart; my <= myEnd; my += 1) {
+    const gy = my * 50;
+    precisionGridGroup.add(label(String(gy), new THREE.Vector3(x0 - 30, gy, gz + 2), "#334155", 10, tickOpts));
+  }
+  precisionGridGroup.add(
+    label("X", new THREE.Vector3(x1 + 26, y0 - 26, gz + 2), "#0f6c80", 11, tickOpts),
+    label("Y", new THREE.Vector3(x0 - 30, y1 + 24, gz + 2), "#0f6c80", 11, tickOpts),
+  );
 }
 
 async function loadModel() {
@@ -573,6 +718,7 @@ function placeTool(pose, what) {
 
 function setJoints(q, what) {
   if (!model || !Array.isArray(q) || q.length < 6) return;
+  liveDisplayJoints = q.slice(0, 6).map(Number);
   const frames = linkFrames(model.dh, q);
   model.links.forEach((m, i) => {
     m.matrix.copy(frames[i]);
@@ -627,6 +773,7 @@ function buildObjects() {
     const oid = String(o.id ?? `obj_${o.no ?? Math.random()}`);
     const objNorm = { ...o, id: oid };
     const h = Math.max(5, Number(o.height_mm || (o.z_top_mm - floorZ) || 35));
+    const zBase = computeObjectZBase(Number(o.height_mm) > 0 ? objNorm : { ...objNorm, height_mm: h }, floorZ);
     const longMm = Number(o.long_mm ?? (o.size_mm || 40) * 1.4);
     const shortMm = Number(o.short_mm ?? (o.size_mm || 40) * 0.7);
     const isSelected = selectedObjectId === oid;
@@ -640,7 +787,7 @@ function buildObjects() {
       emissiveIntensity: isSelected ? 0.28 : 0,
     });
     const m = new THREE.Mesh(geom, meshMat);
-    m.position.set(o.x_mm, o.y_mm, floorZ + h * 0.5);
+    m.position.set(o.x_mm, o.y_mm, zBase + h * 0.5);
     m.rotation.z = ((Number(o.yaw_deg || 0)) * Math.PI) / 180;
     m.userData.pickObject = objNorm;
     m.updateMatrix();
@@ -658,13 +805,13 @@ function buildObjects() {
 
     const scoreTxt = typeof o.score === "number" && o.score < 0.999 ? ` ${o.score.toFixed(2)}` : "";
     const labelText = isSelected ? `선택 · ${o.class}` : o.target ? `목표 · ${o.class}${scoreTxt}` : o.class;
-    const text = label(labelText, new THREE.Vector3(o.x_mm, o.y_mm, floorZ + h + 24), color, isTarget ? 15 : 13);
+    const text = label(labelText, new THREE.Vector3(o.x_mm, o.y_mm, zBase + h + 24), color, isTarget ? 15 : 13);
     objectsGroup.add(text);
 
     let badge = null;
     const seqs = orderMap.get(oid);
     if (seqs && seqs.length > 0) {
-      badge = label(seqs.length === 1 ? String(seqs[0]) : seqs.join(","), new THREE.Vector3(o.x_mm, o.y_mm, floorZ + h + 58), "#ffffff", 20, {
+      badge = label(seqs.length === 1 ? String(seqs[0]) : seqs.join(","), new THREE.Vector3(o.x_mm, o.y_mm, zBase + h + 58), "#ffffff", 20, {
         circle: true,
         bg: isSelected ? COLORS.selected : COLORS.queueBg,
         renderOrder: 18,
@@ -680,6 +827,7 @@ function buildObjects() {
       at: m.position.clone(),
       yaw: m.rotation.z,
       up: h * 0.5 + 24,
+      height: h,
       homeMat: m.matrix.clone(),
       homeInv: m.matrix.clone().invert(),
       isLegacyTarget: Boolean(o.target),
@@ -906,43 +1054,70 @@ function buildDraftPath() {
   detourAnchor = null;
   if (!draftPlan) return;
 
-  const isDetour = draftPlan.status === "detour_proposed" || Boolean(draftPlan.collision);
-  const isBlocked = draftPlan.status === "blocked";
+  const alertKind = classifyDraftPlanAlert(draftPlan);
+  const hasCollision = alertKind === "collision" || alertKind === "detour";
+  const isDetour = alertKind === "detour";
+  const isReachLimit = alertKind === "reach_limit";
 
   // 1) 충돌하는 직선 경로 (점선 빨강 #dc2626)
-  if ((isDetour || isBlocked) && Array.isArray(draftPlan.direct_path) && draftPlan.direct_path.length >= 2) {
+  if (hasCollision && Array.isArray(draftPlan.direct_path) && draftPlan.direct_path.length >= 2) {
     const pts = draftPlan.direct_path.map((w) => new THREE.Vector3(w.x_mm, w.y_mm, w.z_mm));
     draftPathGroup.add(line(pts, COLORS.blockedPath, true, { dashSize: 16, gapSize: 10, depthTest: false, renderOrder: 14 }));
   }
 
-  // 2) 충돌 지점 빨간 구체 + 펄스 링
+  // 2) 충돌 지점(빨간 펄스) 또는 도달 한계 지점(정적 호박/보라 마커)
   if (Array.isArray(draftPlan.collision_point) && draftPlan.collision_point.length >= 3) {
     const cp = v3(draftPlan.collision_point);
-    collisionSphere = new THREE.Mesh(
-      new THREE.SphereGeometry(13, 20, 14),
-      new THREE.MeshBasicMaterial({ color: COLORS.blockedPath, transparent: true, opacity: 0.92, depthTest: false }),
-    );
-    collisionSphere.position.copy(cp);
-    collisionSphere.renderOrder = 16;
-    const ringPts = [];
-    for (let i = 0; i <= 32; i += 1) {
-      const a = (i / 32) * Math.PI * 2;
-      ringPts.push(new THREE.Vector3(Math.cos(a) * 24, Math.sin(a) * 24, 0));
+    if (hasCollision) {
+      collisionSphere = new THREE.Mesh(
+        new THREE.SphereGeometry(13, 20, 14),
+        new THREE.MeshBasicMaterial({ color: COLORS.blockedPath, transparent: true, opacity: 0.92, depthTest: false }),
+      );
+      collisionSphere.position.copy(cp);
+      collisionSphere.renderOrder = 16;
+      const ringPts = [];
+      for (let i = 0; i <= 32; i += 1) {
+        const a = (i / 32) * Math.PI * 2;
+        ringPts.push(new THREE.Vector3(Math.cos(a) * 24, Math.sin(a) * 24, 0));
+      }
+      collisionRing = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(ringPts),
+        new THREE.LineBasicMaterial({ color: "#ef4444", transparent: true, opacity: 0.9, depthTest: false }),
+      );
+      collisionRing.position.copy(cp);
+      collisionRing.renderOrder = 16;
+      draftPathGroup.add(collisionSphere, collisionRing, label("충돌 위험", cp.clone().add(new THREE.Vector3(0, 0, 32)), "#991b1b", 13, {
+        bg: "rgba(254,226,226,0.96)",
+        borderColor: COLORS.blockedPath,
+        renderOrder: 17,
+      }));
+    } else if (isReachLimit) {
+      const limitSphere = new THREE.Mesh(
+        new THREE.SphereGeometry(12, 20, 14),
+        new THREE.MeshBasicMaterial({ color: "#d97706", transparent: true, opacity: 0.92, depthTest: false }),
+      );
+      limitSphere.position.copy(cp);
+      limitSphere.renderOrder = 16;
+      const limitRingPts = [];
+      for (let i = 0; i <= 32; i += 1) {
+        const a = (i / 32) * Math.PI * 2;
+        limitRingPts.push(new THREE.Vector3(Math.cos(a) * 24, Math.sin(a) * 24, 0));
+      }
+      const limitRing = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(limitRingPts),
+        new THREE.LineBasicMaterial({ color: "#7c3aed", transparent: true, opacity: 0.92, depthTest: false }),
+      );
+      limitRing.position.copy(cp);
+      limitRing.renderOrder = 16;
+      draftPathGroup.add(limitSphere, limitRing, label("도달 한계", cp.clone().add(new THREE.Vector3(0, 0, 32)), "#9a3412", 13, {
+        bg: "rgba(255,247,237,0.96)",
+        borderColor: "#d97706",
+        renderOrder: 17,
+      }));
     }
-    collisionRing = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints(ringPts),
-      new THREE.LineBasicMaterial({ color: "#ef4444", transparent: true, opacity: 0.9, depthTest: false }),
-    );
-    collisionRing.position.copy(cp);
-    collisionRing.renderOrder = 16;
-    draftPathGroup.add(collisionSphere, collisionRing, label("충돌 위험", cp.clone().add(new THREE.Vector3(0, 0, 32)), "#991b1b", 13, {
-      bg: "rgba(254,226,226,0.96)",
-      borderColor: COLORS.blockedPath,
-      renderOrder: 17,
-    }));
   }
 
-  // 3) 안전/우회 경로 (두꺼운 실선 초록 튜브 #16a34a + 번호 매긴 경유점 구)
+  // 3) 안전/우회 경로 (초록 튜브 + 방향 콘/화이트 칼라 + 순번 원형 배지)
   const safeWps = Array.isArray(draftPlan.safe_path) ? draftPlan.safe_path : [];
   if (safeWps.length >= 1) {
     const tubeMat = new THREE.MeshStandardMaterial({
@@ -955,14 +1130,44 @@ function buildDraftPath() {
     const detourMat = mat("#22c55e", { emissive: "#15803d", emissiveIntensity: 0.35 });
     const radius = isDetour ? 4.8 : 3.5;
 
+    let arrowConeGeo = null;
+    let arrowCollarGeo = null;
+    let arrowConeMat = null;
+    let arrowCollarMat = null;
+    const upAxis = new THREE.Vector3(0, 1, 0);
+
     for (let i = 0; i < safeWps.length - 1; i += 1) {
       const a = new THREE.Vector3(safeWps[i].x_mm, safeWps[i].y_mm, safeWps[i].z_mm);
       const b = new THREE.Vector3(safeWps[i + 1].x_mm, safeWps[i + 1].y_mm, safeWps[i + 1].z_mm);
       const seg = tubeSegment(a, b, radius, tubeMat);
       if (seg) draftPathGroup.add(seg);
+
+      const arrowSpecs = computeSegmentArrowSpecs(safeWps[i], safeWps[i + 1], 80, 12);
+      if (arrowSpecs.length > 0 && !arrowConeGeo) {
+        arrowConeGeo = new THREE.ConeGeometry(8.5, 22, 16);
+        arrowCollarGeo = new THREE.TorusGeometry(7.2, 1.4, 8, 20).rotateX(Math.PI / 2);
+        arrowConeMat = new THREE.MeshStandardMaterial({
+          color: "#84cc16",
+          emissive: "#22c55e",
+          emissiveIntensity: 0.45,
+          roughness: 0.32,
+        });
+        arrowCollarMat = new THREE.MeshBasicMaterial({ color: "#ffffff" });
+      }
+      arrowSpecs.forEach((spec) => {
+        const arrowGroup = new THREE.Group();
+        const cone = new THREE.Mesh(arrowConeGeo, arrowConeMat);
+        const collar = new THREE.Mesh(arrowCollarGeo, arrowCollarMat);
+        collar.position.y = -9.5;
+        arrowGroup.add(cone, collar);
+        arrowGroup.position.set(spec.pos[0], spec.pos[1], spec.pos[2]);
+        const dirVec = new THREE.Vector3(spec.dir[0], spec.dir[1], spec.dir[2]).normalize();
+        arrowGroup.quaternion.setFromUnitVectors(upAxis, dirVec);
+        draftPathGroup.add(arrowGroup);
+      });
     }
-    let lastLabeledPos = null;
-    safeWps.forEach((wp, i) => {
+
+    safeWps.forEach((wp) => {
       const p = new THREE.Vector3(wp.x_mm, wp.y_mm, wp.z_mm);
       const s = new THREE.Mesh(
         new THREE.SphereGeometry(wp.is_detour ? 10 : wp.gripper_action ? 9.5 : 7, 16, 12),
@@ -970,16 +1175,22 @@ function buildDraftPath() {
       );
       s.position.copy(p);
       draftPathGroup.add(s);
-      const mustLabel = i === 0 || i === safeWps.length - 1 || wp.is_detour || Boolean(wp.gripper_action);
-      const farEnough = !lastLabeledPos || p.distanceTo(lastLabeledPos) > 28;
-      if (mustLabel && farEnough) {
-        draftPathGroup.add(label(String(i + 1), new THREE.Vector3(p.x + 18, p.y, p.z + 18), "#14532d", 12, {
-          bg: "rgba(240,253,244,0.92)",
-          borderColor: COLORS.safePath,
-          renderOrder: 15,
-        }));
-        lastLabeledPos = p;
-      }
+    });
+
+    const badges = selectSequentialPathBadges(safeWps);
+    badges.forEach((b) => {
+      const pos = new THREE.Vector3(
+        b.x_mm + b.badgeOffset[0],
+        b.y_mm + b.badgeOffset[1],
+        b.z_mm + b.badgeOffset[2],
+      );
+      draftPathGroup.add(
+        label(String(b.seq), pos, "#ffffff", 16, {
+          circle: true,
+          bg: b.isGripper ? "#15803d" : "#16a34a",
+          renderOrder: 17,
+        }),
+      );
     });
   }
 
@@ -1218,10 +1429,11 @@ function rebuildPlaybackFrames() {
   refreshPlaybackControls();
 }
 
-// ---- 통합 애니메이션 루프 (재생 중이거나 충돌 펄스 중일 때만 실행) ----
+// ---- 통합 애니메이션 루프 (재생·관절 보간·충돌 펄스 중일 때만 실행) ----
 function needsAnimLoop() {
   if (!isStageVisible()) return false;
   if (playing) return true;
+  if (liveInterpActive && liveTargetJoints && !reducedMotionQuery.matches) return true;
   if ((collidingIds.size > 0 || collisionSphere) && !reducedMotionQuery.matches) return true;
   return false;
 }
@@ -1276,6 +1488,14 @@ function tickAnim(nowMs) {
           });
         }
       }
+    }
+  }
+
+  if (liveInterpActive && liveTargetJoints && model) {
+    const res = stepJointsLerp(liveDisplayJoints, liveTargetJoints, dt, 18);
+    applyLiveVisualPose(res.joints, liveHeldId, liveLabelText, liveHeldCarryDz);
+    if (res.done) {
+      liveInterpActive = false;
     }
   }
 
@@ -1439,9 +1659,15 @@ const gizmo = createGizmoController({
     directTargetMesh,
     stageEl,
     isRunning,
+    gridSnap: precisionGridEnabled,
+    gridStepMm: 10,
   }),
   callbacks: {
     onRender: render,
+    onCursorCoords: (info) => {
+      updateCoordHud(info);
+      if (typeof callbacks.onCursorCoords === "function") callbacks.onCursorCoords(info);
+    },
     onPickObject: (obj) => {
       selectedObjectId = obj.id;
       buildObjects();
@@ -1548,6 +1774,12 @@ async function load(options = {}) {
   drawn += 1;
   const stamp = drawn;
   playing = false;
+  liveInterpActive = false;
+  liveTargetJoints = null;
+  liveDisplayJoints = null;
+  liveLabelText = null;
+  liveHeldId = null;
+  liveHeldCarryDz = 17;
   stopAnimLoop();
   data = reply;
   isRunning = data.run_status?.state === "running";
@@ -1560,6 +1792,7 @@ async function load(options = {}) {
   floorZ = tableZOf(data);
   await loadModel();
   buildWorkspace(data, floorZ);
+  buildPrecisionGrid(data, floorZ);
   buildRobotAttachments(data);
   buildCamera(data, floorZ, stamp);
   restoreRobotPose();
@@ -1612,10 +1845,12 @@ function applyScenePatch(patch = {}) {
   if (patch.table_z_mm !== undefined) {
     data.table_z_mm = patch.table_z_mm;
     floorZ = tableZOf(data);
+    buildPrecisionGrid(data, floorZ);
   }
   if (patch.current_joints !== undefined) data.current_joints = patch.current_joints;
   if (patch.current_pose !== undefined) data.current_pose = patch.current_pose;
   if (patch.held_object_id !== undefined) data.held_object_id = patch.held_object_id;
+  if (patch.held_carry_dz_mm !== undefined) data.held_carry_dz_mm = patch.held_carry_dz_mm;
   if (patch.gripper_open !== undefined) data.gripper_open = patch.gripper_open;
   if (patch.arm_in_view_warning !== undefined) data.arm_in_view_warning = patch.arm_in_view_warning;
   if (patch.camera_setup !== undefined) {
@@ -1627,8 +1862,9 @@ function applyScenePatch(patch = {}) {
   buildMarkers();
   if (!playing) {
     if (patch.current_joints !== undefined || patch.held_object_id !== undefined) {
-      setLiveRobotState(data.current_joints, data.held_object_id);
-    } else {
+      if (!isRunning) liveInterpActive = false;
+      setLiveRobotState(data.current_joints, data.held_object_id, null, data.held_carry_dz_mm);
+    } else if (!liveInterpActive) {
       restoreRobotPose();
     }
   }
@@ -1695,12 +1931,17 @@ function highlightCollidingObstacles(ids) {
 
 function setDraftPlan(planResult, options = {}) {
   playing = false;
+  liveInterpActive = false;
   draftPlan = planResult || null;
   if (!draftPlan) {
     clearDraftPlan();
     return;
   }
-  collidingIds = new Set((draftPlan.colliding_obstacles || []).map(String));
+  const alertKind = classifyDraftPlanAlert(draftPlan);
+  const hasCollision = alertKind === "collision" || alertKind === "detour";
+  collidingIds = hasCollision
+    ? new Set((draftPlan.colliding_obstacles || []).map(String))
+    : new Set();
   showFloatingActions = options.showFloatingActions !== undefined
     ? Boolean(options.showFloatingActions)
     : draftPlan.status === "detour_proposed";
@@ -1709,9 +1950,11 @@ function setDraftPlan(planResult, options = {}) {
   buildDraftPath();
   rebuildPlaybackFrames();
 
-  if (draftPlan.status === "detour_proposed") {
+  if (alertKind === "detour" || draftPlan.status === "detour_proposed") {
     setStatusPill("warn", "우회 경로 제안");
-  } else if (draftPlan.status === "blocked") {
+  } else if (alertKind === "reach_limit") {
+    setStatusPill("warn", "도달 한계");
+  } else if (alertKind === "collision" || draftPlan.status === "blocked") {
     setStatusPill("fail", "경로 차단됨");
   } else {
     setStatusPill("ok", "안전 경로 확인");
@@ -1724,6 +1967,7 @@ function setDraftPlan(planResult, options = {}) {
 
 function clearDraftPlan() {
   playing = false;
+  liveInterpActive = false;
   stopAnimLoop();
   draftPlan = null;
   showFloatingActions = false;
@@ -1745,16 +1989,18 @@ function clearDraftPlan() {
   render();
 }
 
-function setLiveRobotState(jointsDeg, heldObjectId = null, labelText = null) {
-  if (playing) return;
-  if (Array.isArray(jointsDeg) && jointsDeg.length >= 6 && model) {
-    setJoints(jointsDeg, labelText || "실행 중");
+function applyLiveVisualPose(q, heldObjectId = null, labelText = null, carryDz = 17) {
+  if (Array.isArray(q) && q.length >= 6 && model) {
+    setJoints(q, labelText || "실행 중");
   }
   if (gripper) {
     const g = gripper.shape;
     const entry = heldObjectId ? heldById.get(String(heldObjectId)) : null;
     if (heldObjectId) {
-      const targetR = Math.min(g.open_mm / 2, Math.max(g.closed_mm / 2, entry?.obj?.short_mm ? entry.obj.short_mm / 2 : g.closed_mm / 2));
+      const targetR = Math.min(
+        g.open_mm / 2,
+        Math.max(g.closed_mm / 2, entry?.obj?.short_mm ? entry.obj.short_mm / 2 : g.closed_mm / 2),
+      );
       setJaws(targetR);
     } else {
       setJaws(g.open_mm / 2);
@@ -1762,10 +2008,15 @@ function setLiveRobotState(jointsDeg, heldObjectId = null, labelText = null) {
   }
   if (heldObjectId && heldById.has(String(heldObjectId))) {
     const entry = heldById.get(String(heldObjectId));
-    const heldPos = new THREE.Vector3().setFromMatrixPosition(tipFrame);
-    entry.mesh.position.copy(heldPos);
-    entry.text.position.copy(heldPos).z += entry.up;
-    if (entry.badge) entry.badge.position.copy(heldPos).z += entry.up + 28;
+    const tipPos = new THREE.Vector3().setFromMatrixPosition(tipFrame);
+    const dz = carryDz !== null && carryDz !== undefined && carryDz !== "" && Number.isFinite(Number(carryDz))
+      ? Number(carryDz)
+      : 17;
+    const centerZ = computeHeldCenterZ(tipPos.z, entry.height, dz);
+    entry.mesh.position.set(tipPos.x, tipPos.y, centerZ);
+    entry.mesh.quaternion.setFromEuler(new THREE.Euler(0, 0, entry.yaw));
+    entry.text.position.set(tipPos.x, tipPos.y, centerZ + entry.up);
+    if (entry.badge) entry.badge.position.set(tipPos.x, tipPos.y, centerZ + entry.up + 28);
     if (entry.isLegacyTarget && cut) {
       entry.mesh.updateMatrix();
       placePatch(entry.mesh.matrix, entry.homeInv);
@@ -1774,7 +2025,39 @@ function setLiveRobotState(jointsDeg, heldObjectId = null, labelText = null) {
   } else if (liveHeldId) {
     liveHeldId = null;
   }
+}
+
+function setLiveRobotState(jointsDeg, heldObjectId = null, labelText = null, carryDzMm = null) {
+  if (playing) return;
+  const nextHeld = heldObjectId !== null && heldObjectId !== undefined && heldObjectId !== ""
+    ? String(heldObjectId)
+    : null;
+  const nextCarryDz = carryDzMm !== null && carryDzMm !== undefined && carryDzMm !== "" && Number.isFinite(Number(carryDzMm))
+    ? Number(carryDzMm)
+    : 17;
+  liveHeldId = nextHeld;
+  liveLabelText = labelText || null;
+  liveHeldCarryDz = nextCarryDz;
   if (labelText) setStatusPill("ok", labelText);
+
+  if (Array.isArray(jointsDeg) && jointsDeg.length >= 6 && model) {
+    const target = jointsDeg.slice(0, 6).map(Number);
+    if (isRunning && liveDisplayJoints && !reducedMotionQuery.matches) {
+      const maxDiff = Math.max(...target.map((v, i) => Math.abs(v - liveDisplayJoints[i])));
+      if (maxDiff >= 0.05) {
+        liveTargetJoints = target;
+        liveInterpActive = true;
+        ensureAnimLoop();
+        return;
+      }
+    }
+    liveTargetJoints = target;
+    liveInterpActive = false;
+    applyLiveVisualPose(target, nextHeld, labelText, nextCarryDz);
+  } else {
+    liveInterpActive = false;
+    applyLiveVisualPose(null, nextHeld, labelText, nextCarryDz);
+  }
   render();
 }
 
@@ -1786,6 +2069,7 @@ function playPlan(speedMultiplier) {
   if (!playbackFrames.length) rebuildPlaybackFrames();
   if (!playbackFrames.length) return;
   if (playIndex >= playbackFrames.length - 1) playIndex = 0;
+  liveInterpActive = false;
   playing = true;
   playAccum = 0;
   refreshPlaybackControls();
@@ -1808,6 +2092,7 @@ function pausePlan() {
 function scrubPlan(fraction0to1) {
   if (!playbackFrames.length) rebuildPlaybackFrames();
   if (!playbackFrames.length) return;
+  liveInterpActive = false;
   playing = false;
   const frac = Math.max(0, Math.min(1, Number(fraction0to1) || 0));
   playIndex = Math.round(frac * (playbackFrames.length - 1));
@@ -1842,8 +2127,29 @@ async function readRobot() {
 
 function setRunningState(running) {
   isRunning = Boolean(running);
+  if (!isRunning && liveInterpActive) {
+    liveInterpActive = false;
+    if (liveTargetJoints && model) {
+      applyLiveVisualPose(liveTargetJoints, liveHeldId, liveLabelText, liveHeldCarryDz);
+    }
+  }
   gizmo.sync();
   render();
+  ensureAnimLoop();
+}
+
+function setPrecisionGrid(enabled) {
+  precisionGridEnabled = Boolean(enabled);
+  precisionGridGroup.visible = precisionGridEnabled;
+  if (precisionGridEnabled && data && precisionGridGroup.children.length === 0) {
+    buildPrecisionGrid(data, floorZ);
+  }
+  gizmo.sync();
+  render();
+}
+
+function isPrecisionGridEnabled() {
+  return precisionGridEnabled;
 }
 
 // ---- 기본 UI 이벤트 연결 ----
@@ -1867,12 +2173,17 @@ window.addEventListener("role-changed", (ev) => {
     });
   } else {
     stopAnimLoop();
+    updateCoordHud(null);
     if (pathActionsEl) pathActionsEl.hidden = true;
   }
 });
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) stopAnimLoop();
-  else ensureAnimLoop();
+  if (document.hidden) {
+    stopAnimLoop();
+    updateCoordHud(null);
+  } else {
+    ensureAnimLoop();
+  }
 });
 
 document.getElementById("twin-reload")?.addEventListener("click", () => reload({ resetView: true }));
@@ -1910,6 +2221,8 @@ export const twinScene = {
   clearDraftPlan,
   setLiveRobotState,
   setRunningState,
+  setPrecisionGrid,
+  isPrecisionGridEnabled,
   setViewAll,
   setViewTop,
   playPlan,
