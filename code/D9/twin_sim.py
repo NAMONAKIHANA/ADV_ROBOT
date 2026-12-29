@@ -301,6 +301,32 @@ class SimWorld:
         with self._lock:
             return self._snapshot_unlocked()
 
+    def held_carry_dz_mm(self) -> float:
+        with self._lock:
+            return round(float(self._carry_dz_mm), 2) + 0.0
+
+    def set_live_joints(self, joints_deg: list[float] | tuple[float, ...]) -> dict:
+        with self._lock:
+            self._current_joints = [round(float(j), 3) + 0.0 for j in joints_deg]
+            self._current_pose = self._pose_from_joints(self._current_joints)
+            if self._held_object_id is not None:
+                held_obj = next((o for o in self._objects if o["id"] == self._held_object_id), None)
+                if held_obj is not None:
+                    wx, wy, wz = self._current_pose[0], self._current_pose[1], self._current_pose[2]
+                    held_obj["x_mm"] = round(wx, 2) + 0.0
+                    held_obj["y_mm"] = round(wy, 2) + 0.0
+                    min_top = self._table_z_mm + float(held_obj["height_mm"])
+                    held_obj["z_top_mm"] = round(max(min_top, wz + self._carry_dz_mm), 2) + 0.0
+            return self._snapshot_unlocked()
+
+    def tip_positions_for_joints(self, joints_list: list[list[float]]) -> list[tuple[float, float, float]]:
+        positions: list[tuple[float, float, float]] = []
+        for q in joints_list:
+            tip_mat = self._rv.link_frames(self._dh, q)[6] @ self._inv_to_flange
+            p = tip_mat[:3, 3]
+            positions.append((float(p[0]), float(p[1]), float(p[2])))
+        return positions
+
     def apply_waypoint(
         self,
         wp: dict,

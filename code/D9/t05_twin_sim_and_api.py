@@ -327,6 +327,37 @@ class TestSimWorld(unittest.TestCase):
         self.assertEqual(len(snap_nh["current_joints"]), 6)
         self.assertEqual(len(snap_nh["current_pose"]), 6)
 
+    def test_sim_world_set_live_joints_moves_held_object_smoothly(self) -> None:
+        from twin_sim import SimWorld
+
+        limits = _load_limits()
+        sim = SimWorld(CODE_ROOT, limits)
+        auto_obs = sim.snapshot()["auto_obstacles"]
+        sim.apply_waypoint(
+            {"x_mm": 100.0, "y_mm": -180.0, "z_mm": 23.0, "gripper_action": "close", "object_id": "sim_cyl_1"},
+            list(limits.home_joints_deg or [0.0] * 6),
+            all_obstacles=auto_obs,
+        )
+        self.assertAlmostEqual(sim.held_carry_dz_mm(), 17.0, places=2)
+        snap = sim.set_live_joints(list(limits.home_joints_deg or [0.0] * 6))
+        self.assertEqual(
+            set(snap.keys()),
+            {
+                "current_joints",
+                "current_pose",
+                "gripper_open",
+                "held_object_id",
+                "objects",
+                "auto_obstacles",
+                "table_z_mm",
+                "camera",
+            },
+        )
+        cyl = next(o for o in snap["objects"] if o["id"] == "sim_cyl_1")
+        self.assertAlmostEqual(cyl["x_mm"], snap["current_pose"][0], places=1)
+        self.assertAlmostEqual(cyl["y_mm"], snap["current_pose"][1], places=1)
+        self.assertAlmostEqual(cyl["z_top_mm"], snap["current_pose"][2] + 17.0, places=1)
+
 
 def _make_temp_root(tmp_dir: str, *, camera_setup: str = "eye_to_hand") -> Path:
     """Create a minimal isolated code/ root so API tests never write to code/D9/captures/."""
@@ -1705,6 +1736,147 @@ class TestTwinApiAndRunner(unittest.TestCase):
                     self.assertNotIn("move_home", events)
                 finally:
                     app.close()
+
+    def test_sim_animate_paces_intermediate_frames_and_stops_immediately(self) -> None:
+        import time
+
+        d9 = self._import_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_temp_root(tmp)
+            app = d9.App(root, real=False)
+            try:
+                app.twin_obstacles({"action": "toggle", "id": "obs_auto_1", "enabled": False})
+                plan = app.twin_plan({
+                    "action": "pick_place",
+                    "object_id": "sim_cyl_1",
+                    "place": {"x_mm": 300.0, "y_mm": -180.0, "z_surface_mm": 0.0},
+                })
+                self.assertTrue(plan["ok"], plan.get("reason"))
+
+                counts = {"wp": 0, "live": 0}
+                orig_wp = app.sim.apply_waypoint
+                orig_live = app.sim.set_live_joints
+                app.sim.apply_waypoint = lambda *a, **kw: (counts.__setitem__("wp", counts["wp"] + 1), orig_wp(*a, **kw))[1]
+                app.sim.set_live_joints = lambda *a, **kw: (counts.__setitem__("live", counts["live"] + 1), orig_live(*a, **kw))[1]
+
+                app.twin_execute({"token": plan["token"], "confirm": True, "estop_ok": True, "sim_animate": True})
+                final = _wait_for_state(app, {"done", "error", "stopped"}, timeout_s=15.0)
+                self.assertEqual(final["state"], "done", final.get("error"))
+                self.assertEqual(counts["wp"], len(plan["safe_path"]))
+                self.assertGreater(counts["live"], len(plan["safe_path"]))
+                self.assertIn("held_carry_dz_mm", final)
+
+                # Mid-animation stop must abort in < 0.5 s
+                plan2 = app.twin_plan({
+                    "action": "pick_place",
+                    "object_id": "sim_dice_1",
+                    "place": {"x_mm": 320.0, "y_mm": -320.0, "z_surface_mm": 0.0},
+                })
+                self.assertTrue(plan2["ok"], plan2.get("reason"))
+                app.twin_execute({"token": plan2["token"], "confirm": True, "estop_ok": True, "sim_animate": True})
+                time.sleep(0.08)
+                t0 = time.monotonic()
+                app.twin_stop({})
+                stopped = _wait_for_state(app, {"stopped", "done", "error"}, timeout_s=2.0)
+                self.assertEqual(stopped["state"], "stopped")
+                self.assertLess(time.monotonic() - t0, 0.5)
+
+                # Default execute without sim_animate stays fast with 0 live frame steps
+                counts["live"] = 0
+                plan3 = app.twin_plan({"action": "home"})
+                self.assertTrue(plan3["ok"], plan3.get("reason"))
+                t1 = time.monotonic()
+                app.twin_execute({"token": plan3["token"], "confirm": True, "estop_ok": True})
+                fast = _wait_for_state(app, {"done", "error", "stopped"}, timeout_s=3.0)
+                self.assertEqual(fast["state"], "done", fast.get("error"))
+                self.assertEqual(counts["live"], 0)
+                self.assertLess(time.monotonic() - t1, 0.5)
+            finally:
+                app.close()
+
+    def test_split_path_joints_and_resume_sim_animate_preservation(self) -> None:
+        d9 = self._import_app()
+        # Repeated XYZ waypoints: home -> pick_above -> pick -> pick_above -> place_above
+        safe_path = [
+            {"x_mm": 0.0, "y_mm": 0.0, "z_mm": 300.0},
+            {"x_mm": 100.0, "y_mm": -180.0, "z_mm": 140.0},
+            {"x_mm": 100.0, "y_mm": -180.0, "z_mm": 23.0},
+            {"x_mm": 100.0, "y_mm": -180.0, "z_mm": 140.0},
+            {"x_mm": 300.0, "y_mm": -180.0, "z_mm": 140.0},
+        ]
+        tips = [
+            (0.0, 0.0, 300.0),
+            (50.0, -90.0, 220.0),
+            (100.0, -180.0, 140.0),
+            (100.0, -180.0, 80.0),
+            (100.0, -180.0, 23.0),
+            (100.0, -180.0, 80.0),
+            (100.0, -180.0, 140.0),
+            (200.0, -180.0, 140.0),
+            (300.0, -180.0, 140.0),
+        ]
+        joints = [[float(i)] * 6 for i in range(len(tips))]
+        self.assertEqual(d9._split_path_joints_by_waypoints(safe_path, joints, tips), [0, 2, 4, 6, 8])
+        self.assertEqual(d9._split_path_joints_by_waypoints(safe_path, [], []), [0, 0, 0, 0, 0])
+        self.assertEqual(d9._split_path_joints_by_waypoints(safe_path, [[0.0] * 6], [(0.0, 0.0, 300.0)]), [0, 0, 0, 0, 0])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_temp_root(tmp)
+            app = d9.App(root, real=False)
+            try:
+                app.twin_obstacles({"action": "toggle", "id": "obs_auto_1", "enabled": False})
+                with app.sim._lock:
+                    app.sim._objects = [
+                        {**app.sim._objects[0], "x_mm": 100.0, "y_mm": -180.0},
+                        {**app.sim._objects[1], "x_mm": 100.0, "y_mm": -305.0},
+                        {**app.sim._objects[2], "x_mm": 100.0, "y_mm": -430.0},
+                    ]
+                counts = {"live": 0}
+                orig_live = app.sim.set_live_joints
+                app.sim.set_live_joints = lambda *a, **kw: (counts.__setitem__("live", counts["live"] + 1), orig_live(*a, **kw))[1]
+
+                plan = app.twin_plan({
+                    "action": "macro",
+                    "loop_mode": "auto_remaining",
+                    "place": {"x_mm": 360.0, "y_mm": -240.0, "z_surface_mm": 0.0},
+                })
+                self.assertTrue(plan["ok"], plan.get("reason"))
+                app.twin_execute({
+                    "token": plan["token"],
+                    "confirm": True,
+                    "estop_ok": True,
+                    "loop_mode": "auto_remaining",
+                    "sim_auto_continue": False,
+                    "sim_animate": True,
+                })
+                paused1 = _wait_for_state(app, {"paused_for_confirm", "error", "done"}, timeout_s=15.0)
+                self.assertEqual(paused1["state"], "paused_for_confirm", paused1.get("error"))
+                self.assertGreater(counts["live"], 0)
+
+                # Resume WITHOUT sim_animate preserves True
+                counts["live"] = 0
+                app.twin_resume({
+                    "token": paused1["pending_confirm"]["token"],
+                    "confirm": True,
+                    "estop_ok": True,
+                })
+                paused2 = _wait_for_state(app, {"paused_for_confirm", "error", "done"}, timeout_s=15.0)
+                self.assertEqual(paused2["state"], "paused_for_confirm", paused2.get("error"))
+                self.assertGreater(counts["live"], 0)
+
+                # Resume WITH sim_animate=False switches to fast path
+                counts["live"] = 0
+                app.twin_resume({
+                    "token": paused2["pending_confirm"]["token"],
+                    "confirm": True,
+                    "estop_ok": True,
+                    "sim_animate": False,
+                })
+                done = _wait_for_state(app, {"done", "error", "stopped"}, timeout_s=15.0)
+                self.assertEqual(done["state"], "done", done.get("error"))
+                self.assertEqual(counts["live"], 0)
+            finally:
+                app.close()
 
 
 if __name__ == "__main__":

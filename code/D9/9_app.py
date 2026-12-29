@@ -50,6 +50,9 @@ BODY_MAX = 64 * 1024
 BUSY = "실행 중입니다. 지금 실행이 끝난 뒤 다시 누르세요."
 NOT_CONFIRMED = "확인이 빠졌습니다. 비상정지 버튼 옆에 사람이 있는지 확인하고 다시 누르세요. 로봇은 움직이지 않았습니다."
 SIM_WAYPOINT_S = 0.01
+SIM_ANIMATE_SPEED_MM_S = 160.0
+SIM_ANIMATE_TICK_S = 0.03
+SIM_GRIPPER_PAUSE_S = 0.25
 AUTO_REMAINING_RADIUS_MM = 50.0
 START_POSE_TOL_DEG = 5.0
 HELD_ABORT_GUIDE = "물체를 잡은 채 중단되었습니다. 펜던트로 안전 위치에서 그리퍼를 열어 물체를 치운 뒤 장면 촬영으로 상태를 갱신하세요."
@@ -166,6 +169,41 @@ def _match_wp_joints(idx: int, wp_count: int, path_joints: list[list[float]], fa
     return list(path_joints[pos])
 
 
+def _split_path_joints_by_waypoints(
+    safe_path: list[dict],
+    path_joints: list[list[float]],
+    tip_positions: list[tuple[float, float, float]],
+) -> list[int]:
+    wp_count = len(safe_path)
+    if wp_count == 0:
+        return []
+    n = min(len(path_joints), len(tip_positions))
+    if n <= 1:
+        return [0] * wp_count
+    indices: list[int] = [0]
+    cursor = 0
+    for idx in range(1, wp_count):
+        wp = safe_path[idx]
+        tx = float(wp["x_mm"])
+        ty = float(wp["y_mm"])
+        tz = float(wp["z_mm"])
+        best_f = cursor
+        best_d = math.inf
+        for f in range(cursor, n):
+            px, py, pz = tip_positions[f]
+            d = math.sqrt((px - tx) ** 2 + (py - ty) ** 2 + (pz - tz) ** 2)
+            if d < best_d:
+                best_d = d
+                best_f = f
+            elif best_d <= 2.0 and d > best_d + 0.5:
+                break
+        if idx == wp_count - 1:
+            best_f = n - 1
+        indices.append(best_f)
+        cursor = best_f
+    return indices
+
+
 def _safe_float(raw) -> float | None:
     try:
         val = float(raw)
@@ -276,6 +314,8 @@ class TwinRunner:
         self._waypoint_index = 0
         self._current_joints: list[float] | None = None
         self._held_object_id: str | None = None
+        self._held_carry_dz_mm: float | None = None
+        self._sim_animate = False
         self._gripper_known_open = False
         self._pending_confirm: dict | None = None
         self._paused_scene: dict | None = None
@@ -315,6 +355,7 @@ class TwinRunner:
                 "waypoint_index": self._waypoint_index,
                 "current_joints": list(self._current_joints) if self._current_joints is not None else None,
                 "held_object_id": self._held_object_id,
+                "held_carry_dz_mm": self._held_carry_dz_mm,
                 "pending_confirm": copy.deepcopy(self._pending_confirm) if self._pending_confirm is not None else None,
                 "message": self._message,
                 "error": self._error,
@@ -325,6 +366,7 @@ class TwinRunner:
             if self._state in ("running", "paused_for_confirm"):
                 return
             self._held_object_id = None
+            self._held_carry_dz_mm = None
             self._gripper_known_open = False
 
     def reset_idle(self) -> None:
@@ -341,6 +383,8 @@ class TwinRunner:
             self._waypoint_index = 0
             self._current_joints = None
             self._held_object_id = None
+            self._held_carry_dz_mm = None
+            self._sim_animate = False
             self._pending_confirm = None
             self._paused_scene = None
             self._resume_payload = None
@@ -401,6 +445,7 @@ class TwinRunner:
             rescan_each_loop = bool(body.get("rescan_each_loop", req.get("rescan_each_loop", default_rescan)))
             sim_respawn = bool(body.get("sim_respawn", req.get("sim_respawn", False)))
             sim_auto_continue = bool(body.get("sim_auto_continue", req.get("sim_auto_continue", False)))
+            sim_animate = bool(body.get("sim_animate", req.get("sim_animate", False)))
             step_total = len(req.get("steps") or [req]) if req.get("action") == "macro" and loop_mode != "auto_remaining" else 1
 
             with self._cond:
@@ -412,6 +457,7 @@ class TwinRunner:
                 self._step_index = 0
                 self._step_total = step_total
                 self._waypoint_index = 0
+                self._sim_animate = sim_animate
                 self._gripper_known_open = False
                 self._pending_confirm = None
                 self._paused_scene = None
@@ -440,7 +486,7 @@ class TwinRunner:
             raise
         return {"ok": True, "started": True}
 
-    def resume(self, token: str, override_plan_token: str | None = None) -> dict:
+    def resume(self, token: str, override_plan_token: str | None = None, sim_animate: bool | None = None) -> dict:
         with self._cond:
             if self._state != "paused_for_confirm" or self._pending_confirm is None:
                 raise Reply("재개 대기 중인 작업이 없습니다.", 409)
@@ -464,6 +510,8 @@ class TwinRunner:
             with self._cond:
                 if self._state != "paused_for_confirm" or self._pending_confirm is None or self._pending_confirm["token"] != expected_token:
                     raise Reply("작업 상태가 변경되어 재개할 수 없습니다.", 409)
+                if sim_animate is not None:
+                    self._sim_animate = bool(sim_animate)
                 self._pending_confirm = None
                 self._paused_scene = None
                 self._resume_payload = {"action": "resume", "plan": chosen}
@@ -606,10 +654,23 @@ class TwinRunner:
                 if not self._interruptible_wait(wait_s):
                     return False
 
+        sim_animate = False
+        tip_positions: list[tuple[float, float, float]] = []
+        wp_frames: list[int] = []
+        if not self.app.real:
+            with self._cond:
+                sim_animate = bool(self._sim_animate)
+            if sim_animate and path_joints:
+                tip_positions = self.app.sim.tip_positions_for_joints(path_joints)
+                wp_frames = _split_path_joints_by_waypoints(safe_path, path_joints, tip_positions)
+
         for idx, wp in enumerate(safe_path):
             if self._is_stop_requested():
                 return False
-            wp_joints = _match_wp_joints(idx, wp_count, path_joints, fallback_q)
+            if not self.app.real and sim_animate and wp_frames:
+                wp_joints = list(path_joints[wp_frames[idx]])
+            else:
+                wp_joints = _match_wp_joints(idx, wp_count, path_joints, fallback_q)
             if self.app.real:
                 pose = robot_io.Pose(
                     float(wp["x_mm"]),
@@ -654,11 +715,52 @@ class TwinRunner:
                     self._message = f"이동 중: {wp.get('name', idx + 1)}"
                 fallback_q = live_q
             else:
+                if sim_animate and wp_frames and idx >= 1:
+                    prev_f = wp_frames[idx - 1]
+                    cur_f = wp_frames[idx]
+                    seg_q = path_joints[prev_f : cur_f + 1]
+                    seg_p = tip_positions[prev_f : cur_f + 1]
+                    if len(seg_q) >= 2:
+                        cum_t = [0.0]
+                        for k in range(1, len(seg_q)):
+                            d_mm = math.dist(seg_p[k - 1], seg_p[k])
+                            max_jdiff = max(abs(float(a) - float(b)) for a, b in zip(seg_q[k - 1], seg_q[k]))
+                            dt = max(d_mm / SIM_ANIMATE_SPEED_MM_S, max_jdiff / 120.0)
+                            cum_t.append(cum_t[-1] + dt)
+                        total_t = cum_t[-1]
+                        if total_t > 1e-6:
+                            t_cur = 0.0
+                            k_idx = 0
+                            while t_cur < total_t - 1e-6:
+                                if self._is_stop_requested():
+                                    return False
+                                step_dt = min(SIM_ANIMATE_TICK_S, total_t - t_cur)
+                                t_next = t_cur + step_dt
+                                while k_idx + 1 < len(cum_t) - 1 and cum_t[k_idx + 1] < t_next:
+                                    k_idx += 1
+                                t0 = cum_t[k_idx]
+                                t1 = cum_t[k_idx + 1]
+                                alpha = 1.0 if t1 <= t0 else max(0.0, min(1.0, (t_next - t0) / (t1 - t0)))
+                                q0 = seg_q[k_idx]
+                                q1 = seg_q[k_idx + 1]
+                                q_interp = [float(a) + (float(b) - float(a)) * alpha for a, b in zip(q0, q1)]
+                                snap = self.app.sim.set_live_joints(q_interp)
+                                carry_dz = self.app.sim.held_carry_dz_mm()
+                                with self._cond:
+                                    self._current_joints = list(snap["current_joints"])
+                                    self._held_object_id = snap["held_object_id"]
+                                    self._held_carry_dz_mm = carry_dz
+                                    self._message = f"시뮬레이션: {wp.get('name', idx + 1)}"
+                                if not self._interruptible_wait(step_dt):
+                                    return False
+                                t_cur = t_next
                 prev_held = self.app.sim.snapshot()["held_object_id"]
                 all_obs = self.app._combined_obstacles()
                 self.app.sim.apply_waypoint(wp, wp_joints, all_obstacles=all_obs)
                 snap = self.app.sim.snapshot()
-                if str(wp.get("gripper_action") or "").strip().lower() == "open" and prev_held is not None:
+                carry_dz = self.app.sim.held_carry_dz_mm()
+                grip_act = str(wp.get("gripper_action") or "").strip().lower()
+                if grip_act == "open" and prev_held is not None:
                     with self.app.twin_state_lock:
                         self.app.moved += 1
                 with self._cond:
@@ -666,8 +768,13 @@ class TwinRunner:
                     self._step_index = int(wp.get("step_index", 0))
                     self._current_joints = list(snap["current_joints"])
                     self._held_object_id = snap["held_object_id"]
+                    self._held_carry_dz_mm = carry_dz
                     self._message = f"시뮬레이션: {wp.get('name', idx + 1)}"
-                if not self._interruptible_wait(SIM_WAYPOINT_S):
+                if sim_animate and wp_frames:
+                    if grip_act in ("close", "open"):
+                        if not self._interruptible_wait(SIM_GRIPPER_PAUSE_S):
+                            return False
+                elif not self._interruptible_wait(SIM_WAYPOINT_S):
                     return False
         return not self._is_stop_requested()
 
@@ -2098,7 +2205,12 @@ class App:
         _confirmed(body)
         token = str(body.get("token") or "").strip()
         override_tok = body.get("override_plan_token")
-        return self.twin_runner.resume(token, str(override_tok) if override_tok is not None else None)
+        sim_animate = bool(body["sim_animate"]) if "sim_animate" in body else None
+        return self.twin_runner.resume(
+            token,
+            str(override_tok) if override_tok is not None else None,
+            sim_animate=sim_animate,
+        )
 
     def twin_stop(self, _body: dict) -> dict:
         return self.twin_runner.request_stop()
