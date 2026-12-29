@@ -58,7 +58,7 @@
 
 3. 2단계 검출이 쓰는 `model.pt`가 `code/pick_app/model.pt`에 있는지 본다. D5\~D8에서 쓴 파일(D5 `model.pt`, D6 `intrinsics.json`, `T_base_cam.json`, `robot.json`, D7 `place.json`)이 그대로 있으면 된다. `model.pt`가 없으면 강사가 나눠 주는 파일을 `code/pick_app`에 `model.pt`라는 이름으로 둔다. D6 `T_base_cam.json`, `robot.json`과 D7 `place.json`은 실제 장비 값이어야 한다(연습 파일이면 준비 점검이 실패로 센다). 없거나 연습 값이면 D8 README 「잘 안 될 때」의 「…이 연습 파일입니다」 행을 따르고, 실제 장비 파일은 강사에게 받는다. 실제 장비의 `T_base_cam.json`은 D6 `setup_tools.py home real`이 만든다.
 
-4. 앱의 검출은 D5 환경(torch, opencv)이 있어야 한다. `ModuleNotFoundError: No module named 'torch'`가 나면 D4 README 실습 1의 설치 명령을 실행한다: `python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128`. `cv2`가 없다는 오류면 D1 README의 `python -m pip install MechEyeAPI opencv-python numpy`를 실행한다. 3.11을 따로 깔았으면 `python`을 `py -3.11`로 바꿔 쓴다.
+4. 필요한 패키지는 저장소 폴더에서 `uv sync`로 설치한다.
 
 5. 실습 3에서 클래스 2개를 옮기려면 `place.json`에 `by_class`(클래스 이름별 놓을 곳)가 2곳 이상 있어야 한다. 실제 장비 파일은 D7에서 `python setup_tools.py place class`로 클래스마다 저장한 것이다.
 
@@ -611,7 +611,6 @@ JEGK는 턱이 120° 간격인 3지 그리퍼라 `pick_settings.json`의 `jaw_sy
 | 도달 검사: 물체를 놓은 뒤 홈으로 가기 전에 … 닿지 않습니다 | 로봇은 움직이지 않았다. 6번 뒤에 놓을 곳 위에서 작업 범위 Z 위쪽 끝까지 곧게 올라가는데 팔이 닿지 않는다. 놓을 곳을 로봇 가까이 옮긴다. `SAFE_Z_MM`을 낮춰도 풀리지 않는다. `robot.json`의 작업 범위 Z는 낮추지 않는다(홈으로 도는 동작이 낮은 곳에서 시작된다) |
 | GRIP_DEPTH_MM … 작업대에 닿습니다 / 턱 받침이 물체 윗면에 닿습니다 | `pick_settings.json`의 `GRIP_DEPTH_MM`을 물체 높이 − 5 mm 이하, `JAW_LENGTH_MM`보다 작게 줄인다 |
 | D8 gripper_tools.py의 JAW_LENGTH_MM이 비어 있습니다 | 벌린 턱 끝에서 그 위로 가장 먼저 걸리는 곳(턱 받침이나 그리퍼 몸체 밑면)까지 자로 재서 D8 `gripper_tools.py`의 `JAW_LENGTH_MM`에 넣는다. 준비 점검 M12도 같은 것을 본다 |
-| ModuleNotFoundError: No module named 'torch' | 0. 준비 4번의 설치 명령 |
 | demo_log.csv 파일이 없습니다 | `python app.py real`로 물체를 먼저 옮긴다(실습 1 리허설). 앱이 「동작」 한 번마다 한 줄을 남긴다 |
 | 실제 장비에서 「촬영」이 매번 1단계 촬영에서 멈춘다 (`No module named 'mecheye'`) | 장비 문제가 아니라 노트북 환경이다. 0. 준비 4번의 설치 명령을 실행한 뒤 다시 한다. 촬영에서 멈춘 것은 「동작」을 누르기 전이라 회로 세지 않고 `demo_log.csv`에도 남지 않으므로 기록 파일은 고치지 않는다 |
 | demo_log.csv에 실제 장비 기본 시연이 없습니다 (5_failure_cases.py) | `python app.py real`로 물체를 먼저 옮긴다. 이 파일은 가장 최근 시연(앱을 켠 묶음)만 읽는다 |
