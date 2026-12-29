@@ -113,7 +113,8 @@ export function extractEditableViaPoints(plan, stepIndex = null) {
   let stepWps = safe.filter((wp) => wp && typeof wp === "object");
   if (typeof stepIndex === "number" && stepWps.some((wp) => typeof wp.step_index === "number")) {
     const filtered = stepWps.filter((wp) => wp.step_index === stepIndex);
-    if (filtered.length > 0) stepWps = filtered;
+    if (filtered.length === 0) return [];
+    stepWps = filtered;
   }
 
   const closeIdx = stepWps.findIndex((wp) => wp.gripper_action === "close");
@@ -1510,8 +1511,8 @@ export function initOperatorUI(twinScene) {
       ui.selectedObject = obj;
       ui.autoSelectedForLoop = false;
       clearViaPointsState();
-      if (obj.x_mm !== null && obj.x_mm !== undefined && Number.isFinite(Number(obj.x_mm))
-        && obj.y_mm !== null && obj.y_mm !== undefined && Number.isFinite(Number(obj.y_mm))) {
+      if (obj.x_mm !== null && obj.x_mm !== undefined && obj.x_mm !== "" && Number.isFinite(Number(obj.x_mm))
+        && obj.y_mm !== null && obj.y_mm !== undefined && obj.y_mm !== "" && Number.isFinite(Number(obj.y_mm))) {
         const hasTopZ = obj.z_top_mm !== null && obj.z_top_mm !== undefined && obj.z_top_mm !== ""
           && Number.isFinite(Number(obj.z_top_mm));
         const zVal = hasTopZ

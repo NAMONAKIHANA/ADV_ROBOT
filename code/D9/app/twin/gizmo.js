@@ -1341,6 +1341,7 @@ export function createGizmoController({
       const res = snapClampWithContext(rawX, rawY, rawZ, ws, c);
       const pos = { x_mm: res.x, y_mm: res.y, z_mm: res.z };
       activeDrag.currentPos = pos;
+      activeDrag.lastSnapped = Boolean(res.snapped);
       showMove4At({ ...activeDrag.target, x: pos.x_mm, y: pos.y_mm, z: pos.z_mm }, tableZ, true);
       showClampIndicator(res, pos.z_mm);
       if (activeDrag.target.type === "via") {
@@ -1433,7 +1434,8 @@ export function createGizmoController({
       const base = activeDrag.obs;
       let next;
       if (base.kind === "cylinder") {
-        const dist = Math.hypot(cl.x - base.x_mm, cl.y - base.y_mm);
+        const rawDist = Math.hypot(cl.x - base.x_mm, cl.y - base.y_mm);
+        const dist = cl.snapped ? snapValueToGrid(rawDist, cl.stepMm) : rawDist;
         const maxR = Math.max(
           MIN_OBS_WIDTH_MM * 0.5,
           Math.min(base.x_mm - bounds.x0, bounds.x1 - base.x_mm, base.y_mm - bounds.y0, bounds.y1 - base.y_mm),
@@ -1535,10 +1537,11 @@ export function createGizmoController({
         || Math.abs(drag.currentPos.y_mm - drag.origPos.y_mm) > 0.01
         || Math.abs(drag.currentPos.z_mm - drag.origPos.z_mm) > 0.01;
       if (moved) {
+        const committed = { ...drag.currentPos, snapped: Boolean(drag.lastSnapped) };
         if (drag.target.type === "direct" && typeof callbacks.onDirectTarget === "function") {
-          callbacks.onDirectTarget(drag.currentPos);
+          callbacks.onDirectTarget(committed);
         } else if (drag.target.type === "via" && typeof callbacks.onViaPointMoved === "function") {
-          callbacks.onViaPointMoved(drag.target.viaIndex, drag.currentPos);
+          callbacks.onViaPointMoved(drag.target.viaIndex, committed);
         }
       }
     } else if ((drag.type === "obs_move" || drag.type === "obs_resize") && drag.currentObs) {
@@ -1582,6 +1585,7 @@ export function createGizmoController({
       grabOffset,
       origPos,
       currentPos: { ...origPos },
+      lastSnapped: false,
     }, ev.pointerId);
     if ((c?.toolMode || "pick_place") === "edit" && (c?.selectedObstacleId ?? c?.selectedId)) {
       zArrowGroup.visible = false;
@@ -1785,6 +1789,7 @@ export function createGizmoController({
               landing_obstacle_id: topHit.obs.id,
               surface: "obstacle",
               clamped: cl.clamped,
+              snapped: Boolean(cl.snapped),
             });
           }
           reqRender();
@@ -1801,6 +1806,7 @@ export function createGizmoController({
               landing_obstacle_id: null,
               surface: "table",
               clamped: cl.clamped,
+              snapped: Boolean(cl.snapped),
             });
           }
           reqRender();
@@ -1815,7 +1821,7 @@ export function createGizmoController({
         const rawZ = clamp(topHit.zTop + 55, bounds.z0, bounds.z1);
         const res = snapClampWithContext(topHit.point.x, topHit.point.y, rawZ, ws, c);
         if (typeof callbacks.onDirectTarget === "function") {
-          callbacks.onDirectTarget({ x_mm: res.x, y_mm: res.y, z_mm: res.z });
+          callbacks.onDirectTarget({ x_mm: res.x, y_mm: res.y, z_mm: res.z, snapped: Boolean(res.snapped) });
         }
         reqRender();
         return;
@@ -1825,7 +1831,7 @@ export function createGizmoController({
         const rawZ = clamp(Math.max(tableZ + 90, bounds.z0 + 50), bounds.z0, bounds.z1);
         const res = snapClampWithContext(fHit.x, fHit.y, rawZ, ws, c);
         if (typeof callbacks.onDirectTarget === "function") {
-          callbacks.onDirectTarget({ x_mm: res.x, y_mm: res.y, z_mm: res.z });
+          callbacks.onDirectTarget({ x_mm: res.x, y_mm: res.y, z_mm: res.z, snapped: Boolean(res.snapped) });
         }
         reqRender();
       }
@@ -1840,7 +1846,7 @@ export function createGizmoController({
       const rawZ = clamp(Math.max(surfaceZ + 110, bounds.z0 + 70), bounds.z0, bounds.z1);
       const res = snapClampWithContext(basePt.x, basePt.y, rawZ, ws, c);
       if (typeof callbacks.onAddViaPoint === "function") {
-        callbacks.onAddViaPoint({ x_mm: res.x, y_mm: res.y, z_mm: res.z });
+        callbacks.onAddViaPoint({ x_mm: res.x, y_mm: res.y, z_mm: res.z, snapped: Boolean(res.snapped) });
       }
       reqRender();
       return;
@@ -1880,12 +1886,22 @@ export function createGizmoController({
     onPointerMoveDrag(ev);
   }
 
-  function onWindowPointerUp() {
-    finishDrag(false);
+  function isEventInsideDom(ev) {
+    if (!ev || !Number.isFinite(ev.clientX) || !Number.isFinite(ev.clientY)) return false;
+    const rect = domElement.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0
+      && ev.clientX >= rect.left && ev.clientX <= rect.right
+      && ev.clientY >= rect.top && ev.clientY <= rect.bottom;
   }
 
-  function onWindowPointerCancel() {
+  function onWindowPointerUp(ev) {
+    finishDrag(false);
+    if (!isEventInsideDom(ev)) clearCursorCoords();
+  }
+
+  function onWindowPointerCancel(ev) {
     finishDrag(true);
+    if (!isEventInsideDom(ev)) clearCursorCoords();
   }
 
   function onWindowKeyDown(ev) {

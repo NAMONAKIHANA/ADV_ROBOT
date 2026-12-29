@@ -599,7 +599,7 @@ def _rect_hits_obs_xy(corners_4x2: np.ndarray, obs: dict, margin_mm: float = JAW
     return True
 
 
-def check_jaw_clearance(
+def _check_jaw_clearance_detail(
     center_xy: tuple[float, float],
     grip_z_mm: float,
     jaw0_deg: float,
@@ -608,8 +608,8 @@ def check_jaw_clearance(
     *,
     ignore_ids: set[str] | frozenset[str] = frozenset(),
     margin_mm: float = JAW_CLEARANCE_MARGIN_MM,
-) -> str:
-    """3지 턱 열림/닫힘 궤적과 활성 장애물·비목표 물체 간 기하 간섭을 검사한다. 비었으면 ""."""
+) -> tuple[str, list[str]]:
+    """3지 턱 열림/닫힘 궤적과 활성 장애물·비목표 물체 간 기하 간섭 상세(사유, 충돌 ID 목록)를 반환한다."""
     g = gripper or {}
     open_d = float(g.get("open_mm", 111.9))
     closed_d = float(g.get("closed_mm", 35.0))
@@ -625,7 +625,7 @@ def check_jaw_clearance(
         and float(o["z_base_mm"]) < grip_z_mm + jaw_len - EPS
     ]
     if not active:
-        return ""
+        return "", []
 
     jaw_count = 3
     near_open = 0.5 * open_d
@@ -633,6 +633,7 @@ def check_jaw_clearance(
     near_closed = 0.5 * closed_d
     half_w = 0.5 * width
     reasons: list[str] = []
+    hit_ids: list[str] = []
 
     for n in range(jaw_count):
         deg = (jaw0_deg + n * 360.0 / jaw_count + 180.0) % 360.0 - 180.0
@@ -653,10 +654,36 @@ def check_jaw_clearance(
             label = obs.get("label") or obs["id"]
             if _rect_hits_obs_xy(open_rect, obs, margin_mm):
                 reasons.append(f"턱 {n + 1}({deg:.0f}° 방향)이 내려갈 자리에 장애물 '{label}'({obs['id']})이 있습니다")
+                if obs["id"] not in hit_ids:
+                    hit_ids.append(obs["id"])
             elif _rect_hits_obs_xy(sweep_rect, obs, margin_mm):
                 reasons.append(f"턱 {n + 1}({deg:.0f}° 방향)이 닫히는 길에 장애물 '{label}'({obs['id']})이 있습니다")
+                if obs["id"] not in hit_ids:
+                    hit_ids.append(obs["id"])
 
-    return " / ".join(reasons)
+    return " / ".join(reasons), hit_ids
+
+
+def check_jaw_clearance(
+    center_xy: tuple[float, float],
+    grip_z_mm: float,
+    jaw0_deg: float,
+    gripper: dict,
+    obstacles: list[dict],
+    *,
+    ignore_ids: set[str] | frozenset[str] = frozenset(),
+    margin_mm: float = JAW_CLEARANCE_MARGIN_MM,
+) -> str:
+    """3지 턱 열림/닫힘 궤적과 활성 장애물·비목표 물체 간 기하 간섭을 검사한다. 비었으면 ""."""
+    return _check_jaw_clearance_detail(
+        center_xy,
+        grip_z_mm,
+        jaw0_deg,
+        gripper,
+        obstacles,
+        ignore_ids=ignore_ids,
+        margin_mm=margin_mm,
+    )[0]
 
 
 def _check_pose_bounds(rio, limits, pose, speed_mm_s: float) -> str:
@@ -809,7 +836,7 @@ def check_linear_segment(
 
     active_obs = [o for o in obstacles if o.get("enabled", True) and o["id"] not in ignore_obs_ids]
     gripper_len, gripper_r, held_r, grip_d, protrude = _gripper_volumes(gripper, limits, held_obj)
-    jaw_len, _jaw_r, body_r = _open_gripper_tiers(gripper, limits) if held_r <= 0.0 else (0.0, 0.0, None)
+    jaw_len, _, body_r = _open_gripper_tiers(gripper, limits) if held_r <= 0.0 else (0.0, 0.0, None)
 
     seed = np.asarray(start_joints, dtype=float)
     q0 = rv.solve(dh, seed, start_mat @ to_flange)
@@ -1802,16 +1829,32 @@ def _plan_pick_place_step(
     pick_ignore = {target_id}
     if support_obs_id is not None and pick_z >= obj_z_base - EPS:
         pick_ignore.add(support_obs_id)
-    pick_jaw_err = check_jaw_clearance((pick_pose.x_mm, pick_pose.y_mm), pick_z, jaw0_deg, gripper, combined_obs, ignore_ids=pick_ignore)
+    pick_jaw_err, pick_jaw_hits = _check_jaw_clearance_detail(
+        (pick_pose.x_mm, pick_pose.y_mm), pick_z, jaw0_deg, gripper, combined_obs, ignore_ids=pick_ignore
+    )
     if pick_jaw_err:
-        return {"ok": False, "reason": f"집기 자리 턱 간섭: {pick_jaw_err}", "object_id": target_id}, None, None, objects
+        return {
+            "ok": False,
+            "reason": f"집기 자리 턱 간섭: {pick_jaw_err}",
+            "colliding_obstacles": pick_jaw_hits,
+            "collision_point": [round(pick_pose.x_mm, 2), round(pick_pose.y_mm, 2), round(pick_z, 2)],
+            "object_id": target_id,
+        }, None, None, objects
 
     place_ignore = {target_id}
     if landing_obs_id is not None and place_z >= z_surface - EPS:
         place_ignore.add(landing_obs_id)
-    place_jaw_err = check_jaw_clearance((place_x, place_y), place_z, jaw0_deg, gripper, combined_obs, ignore_ids=place_ignore)
+    place_jaw_err, place_jaw_hits = _check_jaw_clearance_detail(
+        (place_x, place_y), place_z, jaw0_deg, gripper, combined_obs, ignore_ids=place_ignore
+    )
     if place_jaw_err:
-        return {"ok": False, "reason": f"놓기 자리 턱 간섭: {place_jaw_err}", "object_id": target_id}, None, None, objects
+        return {
+            "ok": False,
+            "reason": f"놓기 자리 턱 간섭: {place_jaw_err}",
+            "colliding_obstacles": place_jaw_hits,
+            "collision_point": [round(place_x, 2), round(place_y, 2), round(place_z, 2)],
+            "object_id": target_id,
+        }, None, None, objects
 
     via_poses = []
     for raw_via in step.get("via_points") or []:

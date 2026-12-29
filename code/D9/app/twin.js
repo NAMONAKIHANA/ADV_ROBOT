@@ -438,7 +438,7 @@ function buildWorkspace(d, z0) {
 function buildPrecisionGrid(d, z0) {
   disposeGroup(precisionGridGroup);
   precisionGridGroup.visible = precisionGridEnabled;
-  if (!d || !Array.isArray(d.box) || d.box.length < 3) return;
+  if (!d || !Array.isArray(d.box) || d.box.length < 3 || !Array.isArray(d.box[0]) || !Array.isArray(d.box[1])) return;
   const x0 = Math.min(Number(d.box[0][0]), Number(d.box[0][1]));
   const x1 = Math.max(Number(d.box[0][0]), Number(d.box[0][1]));
   const y0 = Math.min(Number(d.box[1][0]), Number(d.box[1][1]));
@@ -2022,7 +2022,7 @@ function applyLiveVisualPose(q, heldObjectId = null, labelText = null, carryDz =
       placePatch(entry.mesh.matrix, entry.homeInv);
     }
     liveHeldId = String(heldObjectId);
-  } else if (liveHeldId) {
+  } else if (!heldObjectId && liveHeldId) {
     liveHeldId = null;
   }
 }

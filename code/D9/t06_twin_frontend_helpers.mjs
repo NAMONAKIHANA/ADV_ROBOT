@@ -364,6 +364,7 @@ test("extractEditableViaPoints returns single midpoint on clear pick_place and f
   assert.deepEqual(extractEditableViaPoints(plan, 1), [
     { x_mm: 300, y_mm: -320, z_mm: 190 },
   ]);
+  assert.deepEqual(extractEditableViaPoints(plan, 99), []);
 });
 
 test("extractEditableViaPoints returns single midpoint on clear 2-point direct_move", () => {

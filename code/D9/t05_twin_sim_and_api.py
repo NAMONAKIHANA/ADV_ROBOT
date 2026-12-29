@@ -1739,6 +1739,7 @@ class TestTwinApiAndRunner(unittest.TestCase):
 
     def test_sim_animate_paces_intermediate_frames_and_stops_immediately(self) -> None:
         import time
+        from unittest.mock import patch
 
         d9 = self._import_app()
         with tempfile.TemporaryDirectory() as tmp:
@@ -1759,14 +1760,20 @@ class TestTwinApiAndRunner(unittest.TestCase):
                 app.sim.apply_waypoint = lambda *a, **kw: (counts.__setitem__("wp", counts["wp"] + 1), orig_wp(*a, **kw))[1]
                 app.sim.set_live_joints = lambda *a, **kw: (counts.__setitem__("live", counts["live"] + 1), orig_live(*a, **kw))[1]
 
-                app.twin_execute({"token": plan["token"], "confirm": True, "estop_ok": True, "sim_animate": True})
-                final = _wait_for_state(app, {"done", "error", "stopped"}, timeout_s=15.0)
+                with patch.multiple(
+                    d9,
+                    SIM_ANIMATE_SPEED_MM_S=800.0,
+                    SIM_ANIMATE_TICK_S=0.05,
+                    SIM_GRIPPER_PAUSE_S=0.01,
+                ):
+                    app.twin_execute({"token": plan["token"], "confirm": True, "estop_ok": True, "sim_animate": True})
+                    final = _wait_for_state(app, {"done", "error", "stopped"}, timeout_s=15.0)
                 self.assertEqual(final["state"], "done", final.get("error"))
                 self.assertEqual(counts["wp"], len(plan["safe_path"]))
                 self.assertGreater(counts["live"], len(plan["safe_path"]))
                 self.assertIn("held_carry_dz_mm", final)
 
-                # Mid-animation stop must abort in < 0.5 s
+                # Mid-animation stop must abort in < 0.5 s (keep real unpatched pacing)
                 plan2 = app.twin_plan({
                     "action": "pick_place",
                     "object_id": "sim_dice_1",
@@ -1795,6 +1802,8 @@ class TestTwinApiAndRunner(unittest.TestCase):
                 app.close()
 
     def test_split_path_joints_and_resume_sim_animate_preservation(self) -> None:
+        from unittest.mock import patch
+
         d9 = self._import_app()
         # Repeated XYZ waypoints: home -> pick_above -> pick -> pick_above -> place_above
         safe_path = [
@@ -1841,40 +1850,46 @@ class TestTwinApiAndRunner(unittest.TestCase):
                     "place": {"x_mm": 360.0, "y_mm": -240.0, "z_surface_mm": 0.0},
                 })
                 self.assertTrue(plan["ok"], plan.get("reason"))
-                app.twin_execute({
-                    "token": plan["token"],
-                    "confirm": True,
-                    "estop_ok": True,
-                    "loop_mode": "auto_remaining",
-                    "sim_auto_continue": False,
-                    "sim_animate": True,
-                })
-                paused1 = _wait_for_state(app, {"paused_for_confirm", "error", "done"}, timeout_s=15.0)
-                self.assertEqual(paused1["state"], "paused_for_confirm", paused1.get("error"))
-                self.assertGreater(counts["live"], 0)
+                with patch.multiple(
+                    d9,
+                    SIM_ANIMATE_SPEED_MM_S=800.0,
+                    SIM_ANIMATE_TICK_S=0.05,
+                    SIM_GRIPPER_PAUSE_S=0.01,
+                ):
+                    app.twin_execute({
+                        "token": plan["token"],
+                        "confirm": True,
+                        "estop_ok": True,
+                        "loop_mode": "auto_remaining",
+                        "sim_auto_continue": False,
+                        "sim_animate": True,
+                    })
+                    paused1 = _wait_for_state(app, {"paused_for_confirm", "error", "done"}, timeout_s=15.0)
+                    self.assertEqual(paused1["state"], "paused_for_confirm", paused1.get("error"))
+                    self.assertGreater(counts["live"], 0)
 
-                # Resume WITHOUT sim_animate preserves True
-                counts["live"] = 0
-                app.twin_resume({
-                    "token": paused1["pending_confirm"]["token"],
-                    "confirm": True,
-                    "estop_ok": True,
-                })
-                paused2 = _wait_for_state(app, {"paused_for_confirm", "error", "done"}, timeout_s=15.0)
-                self.assertEqual(paused2["state"], "paused_for_confirm", paused2.get("error"))
-                self.assertGreater(counts["live"], 0)
+                    # Resume WITHOUT sim_animate preserves True
+                    counts["live"] = 0
+                    app.twin_resume({
+                        "token": paused1["pending_confirm"]["token"],
+                        "confirm": True,
+                        "estop_ok": True,
+                    })
+                    paused2 = _wait_for_state(app, {"paused_for_confirm", "error", "done"}, timeout_s=15.0)
+                    self.assertEqual(paused2["state"], "paused_for_confirm", paused2.get("error"))
+                    self.assertGreater(counts["live"], 0)
 
-                # Resume WITH sim_animate=False switches to fast path
-                counts["live"] = 0
-                app.twin_resume({
-                    "token": paused2["pending_confirm"]["token"],
-                    "confirm": True,
-                    "estop_ok": True,
-                    "sim_animate": False,
-                })
-                done = _wait_for_state(app, {"done", "error", "stopped"}, timeout_s=15.0)
-                self.assertEqual(done["state"], "done", done.get("error"))
-                self.assertEqual(counts["live"], 0)
+                    # Resume WITH sim_animate=False switches to fast path
+                    counts["live"] = 0
+                    app.twin_resume({
+                        "token": paused2["pending_confirm"]["token"],
+                        "confirm": True,
+                        "estop_ok": True,
+                        "sim_animate": False,
+                    })
+                    done = _wait_for_state(app, {"done", "error", "stopped"}, timeout_s=15.0)
+                    self.assertEqual(done["state"], "done", done.get("error"))
+                    self.assertEqual(counts["live"], 0)
             finally:
                 app.close()
 

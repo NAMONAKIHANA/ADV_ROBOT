@@ -956,6 +956,18 @@ class TestTwinPlanner(unittest.TestCase):
         self.assertFalse(chk_hit["ok"])
         self.assertIn("high_hit", chk_hit["colliding_ids"])
 
+        # Lower jaw-zone obstacle at z=[100..125] with left face at x=250 (50 mm from axis < 63.95 + 15 = 78.95) MUST hit.
+        obs_jaw_hit = _make_obs("low_jaw_hit", 280.0, -250.0, 60.0, 40.0, 25.0, z_base_mm=100.0)
+        chk_jaw_hit = tp.check_linear_segment(
+            self.dh, self.to_flange, self.limits, pose, pose, q, [obs_jaw_hit],
+            gripper=self.gripper, held_obj=None,
+        )
+        self.assertFalse(chk_jaw_hit["ok"])
+        self.assertIn("low_jaw_hit", chk_jaw_hit["colliding_ids"])
+
+        # Explicit jaw_length_mm=None falls back to 28.0 mm default.
+        self.assertEqual(tp._open_gripper_tiers({"jaw_length_mm": None}, self.limits)[0], 28.0)
+
     def test_repick_object_from_obstacle_top_and_home_after_stack(self) -> None:
         import twin_planner as tp
 
@@ -1016,6 +1028,10 @@ class TestTwinPlanner(unittest.TestCase):
         )
         self.assertFalse(res_blocked["ok"])
         self.assertEqual(res_blocked["status"], "blocked")
+        self.assertIs(res_blocked["collision"], True)
+        self.assertIn("side_intruder", res_blocked["colliding_obstacles"])
+        self.assertIn("턱 간섭", res_blocked["reason"])
+        self.assertIn("side_intruder", res_blocked["reason"])
 
 
 if __name__ == "__main__":
