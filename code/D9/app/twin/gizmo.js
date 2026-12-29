@@ -574,6 +574,27 @@ export function createGizmoController({
     };
   }
 
+  function snapClampXYWithContext(x, y, ws, c) {
+    const snapped = Boolean(c.gridSnap);
+    const stepMm = Number(c.gridStepMm) || 10;
+    const sx = snapped ? snapValueToGrid(x, stepMm) : x;
+    const sy = snapped ? snapValueToGrid(y, stepMm) : y;
+    const cl = clampXYToWorkspace(sx, sy, ws);
+    return {
+      x: round1(cl.x),
+      y: round1(cl.y),
+      clamped: cl.clampedX || cl.clampedY,
+      clampedX: cl.clampedX,
+      clampedY: cl.clampedY,
+      rawX: x,
+      rawY: y,
+      edgeX: cl.edgeX,
+      edgeY: cl.edgeY,
+      snapped,
+      stepMm,
+    };
+  }
+
   function snapTag(baseText, snapped) {
     return snapped ? `${baseText} · 격자 스냅` : baseText;
   }
@@ -1001,7 +1022,57 @@ export function createGizmoController({
       }
     }
 
-    // 1) 수동 장애물 핸들 & 현재 표시 중인 4방향 화살표 호버
+    // 1) 경유점 / 직접 이동 목표점 / 활성 4방향 화살표 호버 (장애물 핸들보다 우선 판정)
+    root.updateMatrixWorld(true);
+    if (mode === "via_point" || mode === "edit") {
+      const vHit = findHitVia(viaMeshes);
+      if (vHit) {
+        const vp = (c.viaPoints || [])[vHit.idx];
+        if (vp) {
+          move4Target = { type: "via", viaIndex: vHit.idx, pos: vp, x: Number(vp.x_mm), y: Number(vp.y_mm), z: Number(vp.z_mm) };
+          showMove4At(move4Target, tableZ, true);
+          domElement.style.cursor = "move";
+          emitCursorCoords("via", vp.x_mm, vp.y_mm, vp.z_mm, false, ev);
+          hoverDirty = true;
+          reqRender();
+          return;
+        }
+      }
+    }
+    if (mode === "direct_move" || mode === "edit") {
+      const dHit = findHitDirect(directMesh);
+      if (dHit && c.directTarget) {
+        const dt = c.directTarget;
+        move4Target = { type: "direct", pos: dt, x: Number(dt.x_mm), y: Number(dt.y_mm), z: Number(dt.z_mm) };
+        showMove4At(move4Target, tableZ, true);
+        domElement.style.cursor = "move";
+        emitCursorCoords("direct", dt.x_mm, dt.y_mm, dt.z_mm, false, ev);
+        hoverDirty = true;
+        reqRender();
+        return;
+      }
+    }
+    if (move4Group.visible && defaultMove4 && (mode === "via_point" || mode === "direct_move" || mode === "edit")) {
+      const mHits = raycaster.intersectObjects(move4HitMeshes, false);
+      if (mHits.length) {
+        move4Target = defaultMove4;
+        showMove4At(move4Target, tableZ, true);
+        domElement.style.cursor = "move";
+        emitCursorCoords(
+          move4Target.type === "direct" ? "direct" : "via",
+          move4Target.x,
+          move4Target.y,
+          move4Target.z,
+          false,
+          ev,
+        );
+        hoverDirty = true;
+        reqRender();
+        return;
+      }
+    }
+
+    // 2) 수동 장애물 핸들 호버
     const obsHandles = [];
     if (zArrowGroup.visible) obsHandles.push(zHitMesh);
     if (obsHandlesGroup.visible) {
@@ -1046,55 +1117,6 @@ export function createGizmoController({
       }
     }
 
-    // 2) 경유점 / 직접 이동 목표점 호버 (4방향 화살표 표시 + 우선 판정)
-    if (mode === "via_point" || mode === "edit") {
-      const vHit = findHitVia(viaMeshes);
-      if (vHit) {
-        const vp = (c.viaPoints || [])[vHit.idx];
-        if (vp) {
-          move4Target = { type: "via", viaIndex: vHit.idx, pos: vp, x: Number(vp.x_mm), y: Number(vp.y_mm), z: Number(vp.z_mm) };
-          showMove4At(move4Target, tableZ, true);
-          domElement.style.cursor = "move";
-          emitCursorCoords("via", vp.x_mm, vp.y_mm, vp.z_mm, false, ev);
-          hoverDirty = true;
-          reqRender();
-          return;
-        }
-      }
-    }
-    if (mode === "direct_move" || mode === "edit") {
-      const dHit = findHitDirect(directMesh);
-      if (dHit && c.directTarget) {
-        const dt = c.directTarget;
-        move4Target = { type: "direct", pos: dt, x: Number(dt.x_mm), y: Number(dt.y_mm), z: Number(dt.z_mm) };
-        showMove4At(move4Target, tableZ, true);
-        domElement.style.cursor = "move";
-        emitCursorCoords("direct", dt.x_mm, dt.y_mm, dt.z_mm, false, ev);
-        hoverDirty = true;
-        reqRender();
-        return;
-      }
-    }
-    if (move4Group.visible && defaultMove4) {
-      const mHits = raycaster.intersectObjects(move4HitMeshes, false);
-      if (mHits.length) {
-        move4Target = defaultMove4;
-        showMove4At(move4Target, tableZ, true);
-        domElement.style.cursor = "move";
-        emitCursorCoords(
-          move4Target.type === "direct" ? "direct" : "via",
-          move4Target.x,
-          move4Target.y,
-          move4Target.z,
-          false,
-          ev,
-        );
-        hoverDirty = true;
-        reqRender();
-        return;
-      }
-    }
-
     restoreDefaultMove4();
 
     if (mode === "pick_place") {
@@ -1130,7 +1152,7 @@ export function createGizmoController({
       if (c.selectedObjectId) {
         const topHit = detectObstacleTop(obsMeshes);
         if (topHit) {
-          const cl = snapClampWithContext(topHit.point.x, topHit.point.y, topHit.zTop, ws, c);
+          const cl = snapClampXYWithContext(topHit.point.x, topHit.point.y, ws, c);
           showTopHighlightAt(
             topHit.obs,
             new THREE.Vector3(cl.x, cl.y, topHit.zTop),
@@ -1147,7 +1169,7 @@ export function createGizmoController({
         }
         const fHit = intersectTable(tableZ);
         if (fHit) {
-          const cl = snapClampWithContext(fHit.x, fHit.y, tableZ, ws, c);
+          const cl = snapClampXYWithContext(fHit.x, fHit.y, ws, c);
           showFloorReticleAt(cl.x, cl.y, tableZ, snapTag("바닥에 놓기", cl.snapped), GIZMO_COLORS.floorReticle, cl.snapped);
           showClampIndicator(cl, tableZ);
           domElement.style.cursor = "crosshair";
@@ -1162,7 +1184,7 @@ export function createGizmoController({
     } else if (mode === "direct_move") {
       const topHit = detectObstacleTop(obsMeshes);
       if (topHit) {
-        const cl = snapClampWithContext(topHit.point.x, topHit.point.y, topHit.zTop, ws, c);
+        const cl = snapClampXYWithContext(topHit.point.x, topHit.point.y, ws, c);
         showTopHighlightAt(
           topHit.obs,
           new THREE.Vector3(cl.x, cl.y, topHit.zTop),
@@ -1176,7 +1198,7 @@ export function createGizmoController({
       } else {
         const fHit = intersectTable(tableZ);
         if (fHit) {
-          const cl = snapClampWithContext(fHit.x, fHit.y, tableZ, ws, c);
+          const cl = snapClampXYWithContext(fHit.x, fHit.y, ws, c);
           showFloorReticleAt(cl.x, cl.y, tableZ, snapTag("여기로 이동", cl.snapped), GIZMO_COLORS.direct, cl.snapped);
           showClampIndicator(cl, tableZ);
           domElement.style.cursor = "crosshair";
@@ -1191,7 +1213,7 @@ export function createGizmoController({
     } else if (mode === "via_point") {
       const topHit = detectObstacleTop(obsMeshes);
       if (topHit) {
-        const cl = snapClampWithContext(topHit.point.x, topHit.point.y, topHit.zTop, ws, c);
+        const cl = snapClampXYWithContext(topHit.point.x, topHit.point.y, ws, c);
         showTopHighlightAt(
           topHit.obs,
           new THREE.Vector3(cl.x, cl.y, topHit.zTop),
@@ -1205,7 +1227,7 @@ export function createGizmoController({
       } else {
         const fHit = intersectTable(tableZ);
         if (fHit) {
-          const cl = snapClampWithContext(fHit.x, fHit.y, tableZ, ws, c);
+          const cl = snapClampXYWithContext(fHit.x, fHit.y, ws, c);
           showFloorReticleAt(cl.x, cl.y, tableZ, snapTag("경유점 추가", cl.snapped), GIZMO_COLORS.via, cl.snapped);
           showClampIndicator(cl, tableZ);
           domElement.style.cursor = "crosshair";
@@ -1227,7 +1249,7 @@ export function createGizmoController({
       }
       const fHit = intersectTable(tableZ);
       if (fHit) {
-        const cl = snapClampWithContext(fHit.x, fHit.y, tableZ, ws, c);
+        const cl = snapClampXYWithContext(fHit.x, fHit.y, ws, c);
         showFloorReticleAt(
           cl.x,
           cl.y,
@@ -1337,7 +1359,7 @@ export function createGizmoController({
       if (!fHit) return;
       const distPx = Math.hypot(ev.clientX - activeDrag.startClientX, ev.clientY - activeDrag.startClientY);
       if (distPx > DRAG_START_PX) activeDrag.hasDragged = true;
-      const cl = snapClampWithContext(fHit.x, fHit.y, tableZ, ws, c);
+      const cl = snapClampXYWithContext(fHit.x, fHit.y, ws, c);
       showClampIndicator(cl, tableZ);
 
       let cx;
@@ -1406,7 +1428,7 @@ export function createGizmoController({
     if (activeDrag.type === "obs_resize") {
       const fHit = intersectTable(activeDrag.obs.z_base_mm);
       if (!fHit) return;
-      const cl = snapClampWithContext(fHit.x, fHit.y, activeDrag.obs.z_base_mm, ws, c);
+      const cl = snapClampXYWithContext(fHit.x, fHit.y, ws, c);
       showClampIndicator(cl, activeDrag.obs.z_base_mm);
       const base = activeDrag.obs;
       let next;
@@ -1544,13 +1566,13 @@ export function createGizmoController({
     window.addEventListener("keydown", onWindowKeyDown);
   }
 
-  function startMove4Drag(target, ev) {
+  function startMove4Drag(target, ev, c) {
     const anchor = new THREE.Vector3(target.x, target.y, target.z);
     const vHit = intersectViewPlaneThrough(anchor);
     const grabOffset = vHit ? anchor.clone().sub(vHit) : new THREE.Vector3();
     const origPos = { x_mm: target.x, y_mm: target.y, z_mm: target.z };
     move4Target = target;
-    showMove4At(target, Number.isFinite(ctx().tableZ) ? ctx().tableZ : 0, true);
+    showMove4At(target, Number.isFinite(c?.tableZ) ? c.tableZ : 0, true);
     ev.stopImmediatePropagation();
     startDrag({
       type: "move4",
@@ -1561,9 +1583,15 @@ export function createGizmoController({
       origPos,
       currentPos: { ...origPos },
     }, ev.pointerId);
+    if ((c?.toolMode || "pick_place") === "edit" && (c?.selectedObstacleId ?? c?.selectedId)) {
+      zArrowGroup.visible = false;
+      obsHandlesGroup.visible = false;
+      if (typeof callbacks.onSelectObstacle === "function") callbacks.onSelectObstacle(null);
+    }
   }
 
   function onPointerDown(ev) {
+    if (activeDrag) return;
     if (ev.button !== 0) return;
     if (!setPointerFromEvent(ev)) return;
 
@@ -1574,7 +1602,54 @@ export function createGizmoController({
     const viaMeshes = Array.isArray(c.viaPointMeshes) ? c.viaPointMeshes : [];
     const directMesh = c.directTargetMesh || null;
 
-    // 1) 수동 장애물 전용 핸들(Z 화살표, 이동, 크기 조절) 우선 판정
+    root.updateMatrixWorld(true);
+
+    // 1) 경유점 구 직접 클릭·드래그 (via_point / edit) — 장애물 핸들보다 우선 판정
+    if (mode === "via_point" || mode === "edit") {
+      const vHit = findHitVia(viaMeshes);
+      if (vHit) {
+        const vp = (c.viaPoints || [])[vHit.idx];
+        if (vp) {
+          if (typeof callbacks.onSelectViaIndex === "function") callbacks.onSelectViaIndex(vHit.idx);
+          startMove4Drag({
+            type: "via",
+            viaIndex: vHit.idx,
+            pos: vp,
+            x: Number(vp.x_mm),
+            y: Number(vp.y_mm),
+            z: Number(vp.z_mm),
+          }, ev, c);
+          return;
+        }
+      }
+    }
+
+    // 2) 직접 이동 목표점 구 직접 클릭·드래그 (direct_move / edit) — 장애물 핸들보다 우선 판정
+    if (mode === "direct_move" || mode === "edit") {
+      const dHit = findHitDirect(directMesh);
+      if (dHit && c.directTarget) {
+        const dt = c.directTarget;
+        startMove4Drag({
+          type: "direct",
+          pos: dt,
+          x: Number(dt.x_mm),
+          y: Number(dt.y_mm),
+          z: Number(dt.z_mm),
+        }, ev, c);
+        return;
+      }
+    }
+
+    // 3) 활성 4방향 화살표 핸들 드래그 (시점 평면 3D 드래그)
+    if (move4Group.visible && move4Target && (mode === "via_point" || mode === "direct_move" || mode === "edit")) {
+      const mHits = raycaster.intersectObjects(move4HitMeshes, false);
+      if (mHits.length) {
+        startMove4Drag(move4Target, ev, c);
+        return;
+      }
+    }
+
+    // 4) 수동 장애물 전용 핸들(Z 화살표, 이동, 크기 조절)
     const obsHandles = [];
     if (zArrowGroup.visible) obsHandles.push(zHitMesh);
     if (obsHandlesGroup.visible) {
@@ -1582,7 +1657,6 @@ export function createGizmoController({
       cornerHandles.forEach(({ hit }) => obsHandles.push(hit));
     }
     if (obsHandles.length) {
-      root.updateMatrixWorld(true);
       const hHits = raycaster.intersectObjects(obsHandles, false);
       if (hHits.length) {
         const hitObj = hHits[0].object;
@@ -1655,57 +1729,11 @@ export function createGizmoController({
       }
     }
 
-    // 2) 경유점 구 직접 클릭·드래그 (via_point / edit) — 시점 평면 3D 드래그
-    if (mode === "via_point" || mode === "edit") {
-      const vHit = findHitVia(viaMeshes);
-      if (vHit) {
-        const vp = (c.viaPoints || [])[vHit.idx];
-        if (vp) {
-          if (typeof callbacks.onSelectViaIndex === "function") callbacks.onSelectViaIndex(vHit.idx);
-          startMove4Drag({
-            type: "via",
-            viaIndex: vHit.idx,
-            pos: vp,
-            x: Number(vp.x_mm),
-            y: Number(vp.y_mm),
-            z: Number(vp.z_mm),
-          }, ev);
-          return;
-        }
-      }
-    }
-
-    // 3) 직접 이동 목표점 구 직접 클릭·드래그 (direct_move / edit)
-    if (mode === "direct_move" || mode === "edit") {
-      const dHit = findHitDirect(directMesh);
-      if (dHit && c.directTarget) {
-        const dt = c.directTarget;
-        startMove4Drag({
-          type: "direct",
-          pos: dt,
-          x: Number(dt.x_mm),
-          y: Number(dt.y_mm),
-          z: Number(dt.z_mm),
-        }, ev);
-        return;
-      }
-    }
-
-    // 4) 활성 4방향 화살표 핸들 드래그 (시점 평면 3D 드래그)
-    if (move4Group.visible && move4Target) {
-      root.updateMatrixWorld(true);
-      const mHits = raycaster.intersectObjects(move4HitMeshes, false);
-      if (mHits.length) {
-        startMove4Drag(move4Target, ev);
-        return;
-      }
-    }
-
     // 5) add_box / add_cylinder: 바닥에서 드래그로 밑면 그리기
     if ((mode === "add_box" || mode === "add_cylinder") && !c.isRunning) {
       const fHit = intersectTable(tableZ);
       if (fHit) {
-        const cl = snapClampWithContext(fHit.x, fHit.y, tableZ, ws, c);
+        const cl = snapClampXYWithContext(fHit.x, fHit.y, ws, c);
         const kind = mode === "add_cylinder" ? "cylinder" : "box";
         const draft = makeNewObstacle(kind, cl.x, cl.y, DEFAULT_OBS_WX, DEFAULT_OBS_WY, DEFAULT_OBS_H, tableZ);
         ev.stopImmediatePropagation();
@@ -1748,7 +1776,7 @@ export function createGizmoController({
       if (c.selectedObjectId) {
         const topHit = detectObstacleTop(obsMeshes);
         if (topHit) {
-          const cl = snapClampWithContext(topHit.point.x, topHit.point.y, topHit.zTop, ws, c);
+          const cl = snapClampXYWithContext(topHit.point.x, topHit.point.y, ws, c);
           if (typeof callbacks.onPickDestination === "function") {
             callbacks.onPickDestination({
               x_mm: round1(cl.x),
@@ -1756,7 +1784,7 @@ export function createGizmoController({
               z_surface_mm: round1(topHit.zTop),
               landing_obstacle_id: topHit.obs.id,
               surface: "obstacle",
-              clamped: cl.clampedX || cl.clampedY,
+              clamped: cl.clamped,
             });
           }
           reqRender();
@@ -1764,7 +1792,7 @@ export function createGizmoController({
         }
         const fHit = intersectTable(tableZ);
         if (fHit) {
-          const cl = snapClampWithContext(fHit.x, fHit.y, tableZ, ws, c);
+          const cl = snapClampXYWithContext(fHit.x, fHit.y, ws, c);
           if (typeof callbacks.onPickDestination === "function") {
             callbacks.onPickDestination({
               x_mm: round1(cl.x),
@@ -1772,7 +1800,7 @@ export function createGizmoController({
               z_surface_mm: round1(tableZ),
               landing_obstacle_id: null,
               surface: "table",
-              clamped: cl.clampedX || cl.clampedY,
+              clamped: cl.clamped,
             });
           }
           reqRender();
