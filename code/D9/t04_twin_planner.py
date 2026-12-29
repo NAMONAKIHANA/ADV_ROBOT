@@ -881,6 +881,57 @@ class TestTwinPlanner(unittest.TestCase):
         obs_box_close = _make_obs("below_close", 200.0, -250.0, 120.0, 120.0, 145.0)
         self.assertTrue(tp._tool_cylinder_hits_obstacle(top, bot, 63.95, obs_box_close, margin_mm=15.0))
 
+        # Shallow-tilt overhanging-rim regression cases (obstacle x in [0,100], y in [-50,50], z in [-50,0])
+        r = 63.95
+        obs_edge_box = _make_obs("edge_box", 50.0, 0.0, 100.0, 100.0, 50.0, z_base_mm=-50.0)
+        obs_edge_cyl = _make_obs("edge_cyl", 50.0, 0.0, 100.0, 100.0, 50.0, z_base_mm=-50.0, kind="cylinder")
+
+        def make_overhang(tilt_deg: float, z_lr: float):
+            t = math.radians(tilt_deg)
+            u = np.array([math.sin(t), 0.0, -math.cos(t)], dtype=float)
+            b = np.array([60.0, 0.0, z_lr + r * math.sin(t)], dtype=float)
+            return b - L * u, b
+
+        hit_cases = [
+            (obs_edge_box, 1.0, -1.0, 0.0),
+            (obs_edge_box, 2.0, 14.0, 15.0),
+            (obs_edge_box, 5.0, -1.0, 0.0),
+            (obs_edge_box, 8.0, -0.5, 0.0),
+            (obs_edge_cyl, 1.0, -1.0, 0.0),
+            (obs_edge_cyl, 2.0, -1.0, 0.0),
+            (obs_edge_cyl, 2.0, 14.0, 15.0),
+        ]
+        for obs, tilt_deg, z_lr, margin in hit_cases:
+            t_pt, b_pt = make_overhang(tilt_deg, z_lr)
+            self.assertTrue(
+                tp._tool_cylinder_hits_obstacle(t_pt, b_pt, r, obs, margin_mm=margin),
+                f"Expected hit: {obs['id']} tilt={tilt_deg} z_lr={z_lr} margin={margin}",
+            )
+
+        # Clear counterparts just outside the threshold (z at edge x=0 sits strictly past margin / cos(tilt))
+        for obs in (obs_edge_box, obs_edge_cyl):
+            for tilt_deg in (1.0, 2.0, 5.0, 8.0):
+                t = math.radians(tilt_deg)
+                for margin in (0.0, 15.0):
+                    z_edge_clear = margin / math.cos(t) + 0.25
+                    z_lr_clear = z_edge_clear - r * math.sin(t) + 60.0 * math.tan(t)
+                    t_pt, b_pt = make_overhang(tilt_deg, z_lr_clear)
+                    self.assertFalse(
+                        tp._tool_cylinder_hits_obstacle(t_pt, b_pt, r, obs, margin_mm=margin),
+                        f"Expected clear: {obs['id']} tilt={tilt_deg} margin={margin}",
+                    )
+
+        # Case where best separating screen axis is along -u (axial separation past bottom cap)
+        u_ax = np.array([math.sin(math.radians(30.0)), 0.0, -math.cos(math.radians(30.0))], dtype=float)
+        bot_ax = np.array([-20.0, 0.0, 20.0], dtype=float)  # exact axial distance 27.32 mm from box corner (0,0,0)
+        top_ax = bot_ax - L * u_ax
+        self.assertFalse(tp._tool_cylinder_hits_obstacle(top_ax, bot_ax, r, obs_edge_box, margin_mm=15.0))
+        # Shift 15 mm along +u -> exact axial distance 12.32 mm -> clear at margin=0, hit at margin=15
+        bot_ax_hit = bot_ax + 15.0 * u_ax
+        top_ax_hit = bot_ax_hit - L * u_ax
+        self.assertFalse(tp._tool_cylinder_hits_obstacle(top_ax_hit, bot_ax_hit, r, obs_edge_box, margin_mm=0.0))
+        self.assertTrue(tp._tool_cylinder_hits_obstacle(top_ax_hit, bot_ax_hit, r, obs_edge_box, margin_mm=15.0))
+
     def test_open_gripper_two_tier_body_vs_jaw_clearance(self) -> None:
         import twin_planner as tp
 

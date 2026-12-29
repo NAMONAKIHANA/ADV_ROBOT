@@ -285,6 +285,116 @@ def segment_hits_obstacle(
     return dist_sq < thresh_sq - EPS
 
 
+def _closest_on_segment(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, list[np.ndarray]]:
+    ab = b - a
+    denom = float(np.dot(ab, ab))
+    if denom <= 1e-24:
+        return a, [a]
+    t = -float(np.dot(a, ab)) / denom
+    if t <= 0.0:
+        return a, [a]
+    if t >= 1.0:
+        return b, [b]
+    return a + t * ab, [a, b]
+
+
+def _closest_on_triangle(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> tuple[np.ndarray, list[np.ndarray]]:
+    # Ericson Voronoi-region closest-point-to-origin for triangle (a, b, c).
+    ab = b - a
+    ac = c - a
+    ao = -a
+    d1 = float(np.dot(ab, ao))
+    d2 = float(np.dot(ac, ao))
+    if d1 <= 0.0 and d2 <= 0.0:
+        return a, [a]
+
+    bo = -b
+    d3 = float(np.dot(ab, bo))
+    d4 = float(np.dot(ac, bo))
+    if d3 >= 0.0 and d4 <= d3:
+        return b, [b]
+
+    vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0:
+        denom = d1 - d3
+        w = d1 / denom if denom > 1e-24 else 0.0
+        return a + w * ab, [a, b]
+
+    co = -c
+    d5 = float(np.dot(ab, co))
+    d6 = float(np.dot(ac, co))
+    if d6 >= 0.0 and d5 <= d6:
+        return c, [c]
+
+    vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0:
+        denom = d2 - d6
+        w = d2 / denom if denom > 1e-24 else 0.0
+        return a + w * ac, [a, c]
+
+    va = d3 * d6 - d5 * d4
+    if va <= 0.0 and (d4 - d3) >= 0.0 and (d5 - d6) >= 0.0:
+        denom = (d4 - d3) + (d5 - d6)
+        w = (d4 - d3) / denom if denom > 1e-24 else 0.0
+        return b + w * (c - b), [b, c]
+
+    s = va + vb + vc
+    rel_tol = 1e-18 * float(np.dot(ab, ab)) * float(np.dot(ac, ac))
+    if s > max(1e-24, rel_tol) and va >= 0.0 and vb >= 0.0 and vc >= 0.0:
+        inv = 1.0 / s
+        return a + (vb * inv) * ab + (vc * inv) * ac, [a, b, c]
+
+    # Degenerate collinear triangle or tiny negative rounding: best of the three edges.
+    best_v, best_s = _closest_on_segment(a, b)
+    best_d2 = float(np.dot(best_v, best_v))
+    for p0, p1 in ((a, c), (b, c)):
+        cand_v, cand_s = _closest_on_segment(p0, p1)
+        cand_d2 = float(np.dot(cand_v, cand_v))
+        if cand_d2 < best_d2:
+            best_v, best_s, best_d2 = cand_v, cand_s, cand_d2
+    return best_v, best_s
+
+
+def _closest_on_simplex(simplex: list[np.ndarray]) -> tuple[np.ndarray, list[np.ndarray], bool]:
+    k = len(simplex)
+    if k == 1:
+        return simplex[0], simplex, False
+    if k == 2:
+        v, kept = _closest_on_segment(simplex[0], simplex[1])
+        return v, kept, False
+    if k == 3:
+        v, kept = _closest_on_triangle(simplex[0], simplex[1], simplex[2])
+        return v, kept, False
+
+    a, b, c, d = simplex
+    faces = ((a, b, c, d), (a, b, d, c), (a, c, d, b), (b, c, d, a))
+    vol6 = float(np.dot(b - a, np.cross(c - a, d - a)))
+    scale = float(np.linalg.norm(b - a)) * float(np.linalg.norm(c - a)) * float(np.linalg.norm(d - a))
+    degenerate = abs(vol6) <= 1e-12 * max(1.0, scale)
+
+    candidate_faces: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    if degenerate:
+        candidate_faces = [(p, q, r) for p, q, r, _s in faces]
+    else:
+        for p, q, r, s in faces:
+            n = np.cross(q - p, r - p)
+            if float(np.dot(n, s - p)) > 0.0:
+                n = -n
+            if float(np.dot(n, -p)) >= 0.0:
+                candidate_faces.append((p, q, r))
+        if not candidate_faces:
+            return np.zeros(3, dtype=float), simplex, True
+
+    best_v, best_s = _closest_on_triangle(*candidate_faces[0])
+    best_d2 = float(np.dot(best_v, best_v))
+    for p, q, r in candidate_faces[1:]:
+        cand_v, cand_s = _closest_on_triangle(p, q, r)
+        cand_d2 = float(np.dot(cand_v, cand_v))
+        if cand_d2 < best_d2:
+            best_v, best_s, best_d2 = cand_v, cand_s, cand_d2
+    return best_v, best_s, False
+
+
 def _tool_cylinder_hits_obstacle(
     top_pt: np.ndarray,
     bottom_pt: np.ndarray,
@@ -292,7 +402,7 @@ def _tool_cylinder_hits_obstacle(
     obs: dict,
     margin_mm: float = SAFETY_MARGIN_MM,
 ) -> bool:
-    """수직·기울어진 그리퍼/파지 물체를 평평한 끝단 유한 원기둥으로 취급해 장애물과의 정확한 최소 거리로 검사한다."""
+    """수직·기울어진 그리퍼/파지 물체를 평평한 끝단 유한 원기둥으로 취급해 3D GJK로 정확한 최소 거리를 검사한다."""
     pts = np.vstack([np.asarray(top_pt, dtype=float), np.asarray(bottom_pt, dtype=float)])
     local, hx, hy, hz, kind = _to_local_pts(pts, obs)
     a, b = local[0], local[1]
@@ -321,44 +431,6 @@ def _tool_cylinder_hits_obstacle(
         dist = math.hypot(d_rad, dz)
         return dist <= 1e-6 if thresh <= EPS else dist < thresh - EPS
 
-    def proj_obs(p: np.ndarray) -> np.ndarray:
-        pz = max(-hz, min(hz, float(p[2])))
-        if kind == "cylinder":
-            px, py = float(p[0]), float(p[1])
-            rho = math.hypot(px, py)
-            if rho > hx and rho > 1e-12:
-                scale = hx / rho
-                px *= scale
-                py *= scale
-            elif rho > hx:
-                px, py = 0.0, 0.0
-            return np.array([px, py, pz], dtype=float)
-        return np.array([
-            max(-hx, min(hx, float(p[0]))),
-            max(-hy, min(hy, float(p[1]))),
-            pz,
-        ], dtype=float)
-
-    def proj_cyl(q: np.ndarray) -> np.ndarray:
-        rel = q - a
-        s = float(np.dot(rel, u))
-        s_c = max(0.0, min(length, s))
-        rad = rel - s * u
-        rad_norm = float(np.linalg.norm(rad))
-        if rad_norm > r and rad_norm > 1e-12:
-            rad = rad * (r / rad_norm)
-        return a + s_c * u + rad
-
-    def sep_lb(n: np.ndarray) -> float:
-        n0, n1, n2 = float(n[0]), float(n[1]), float(n[2])
-        if kind == "cylinder":
-            h_obs = hx * math.hypot(n0, n1) + hz * abs(n2)
-        else:
-            h_obs = hx * abs(n0) + hy * abs(n1) + hz * abs(n2)
-        un = float(np.dot(u, n))
-        h_cyl_neg = -float(np.dot(c_mid, n)) + hl * abs(un) + r * math.sqrt(max(0.0, 1.0 - un * un))
-        return -h_cyl_neg - h_obs
-
     def supp_cyl(d: np.ndarray) -> np.ndarray:
         ud = float(np.dot(u, d))
         axial = hl * u if ud >= 0.0 else -hl * u
@@ -366,6 +438,23 @@ def _tool_cylinder_hits_obstacle(
         perp_norm = float(np.linalg.norm(perp))
         radial = perp * (r / perp_norm) if perp_norm > 1e-12 and r > 0.0 else np.zeros(3, dtype=float)
         return c_mid + axial + radial
+
+    def supp_obs(d: np.ndarray) -> np.ndarray:
+        sz = hz if float(d[2]) >= 0.0 else -hz
+        if kind == "cylinder":
+            dx, dy = float(d[0]), float(d[1])
+            rho = math.hypot(dx, dy)
+            if rho > 1e-12:
+                return np.array([hx * dx / rho, hx * dy / rho, sz], dtype=float)
+            return np.array([0.0, 0.0, sz], dtype=float)
+        return np.array([
+            hx if float(d[0]) >= 0.0 else -hx,
+            hy if float(d[1]) >= 0.0 else -hy,
+            sz,
+        ], dtype=float)
+
+    def supp_diff(d: np.ndarray) -> np.ndarray:
+        return supp_cyl(d) - supp_obs(-d)
 
     screen_axes = (
         np.array([1.0, 0.0, 0.0]),
@@ -380,7 +469,7 @@ def _tool_cylinder_hits_obstacle(
     lb = -float("inf")
     best_axis = u
     for axis in screen_axes:
-        lb_axis = sep_lb(axis)
+        lb_axis = float(np.dot(supp_diff(-axis), axis))
         if thresh <= EPS:
             if lb_axis > 1e-6:
                 return False
@@ -390,39 +479,39 @@ def _tool_cylinder_hits_obstacle(
             lb = lb_axis
             best_axis = axis
 
-    p = proj_cyl(proj_obs(c_mid))
-    p_alt = supp_cyl(-best_axis)
-    if float(np.linalg.norm(p_alt - proj_obs(p_alt))) < float(np.linalg.norm(p - proj_obs(p))):
-        p = p_alt
-
-    ub = float("inf")
-    for _ in range(48):
-        q = proj_obs(p)
-        p = proj_cyl(q)
-        diff = p - q
-        ub = float(np.linalg.norm(diff))
+    # 3D GJK on Minkowski difference C - O with exact separating-plane lower bound.
+    simplex: list[np.ndarray] = [supp_diff(-best_axis)]
+    for _ in range(96):
+        vec, simplex, contains_origin = _closest_on_simplex(simplex)
+        if contains_origin:
+            return True
+        ub = float(np.linalg.norm(vec))
         if thresh <= EPS:
             if ub <= 1e-6:
                 return True
-            if ub > 1e-12:
-                cur_lb = sep_lb(diff / ub)
-                if cur_lb > lb:
-                    lb = cur_lb
-                if lb > 1e-6:
-                    return False
-        else:
-            if ub < thresh - EPS:
-                return True
-            if ub > 1e-12:
-                cur_lb = sep_lb(diff / ub)
-                if cur_lb > lb:
-                    lb = cur_lb
-                if lb >= thresh - EPS:
-                    return False
-        if ub - lb <= 1e-4:
-            break
+        elif ub < thresh - EPS:
+            return True
 
-    return ub <= 1e-6 if thresh <= EPS else ub < thresh - EPS
+        n = vec / ub
+        w = supp_diff(-n)
+        cur_lb = float(np.dot(w, n))
+        if cur_lb > lb:
+            lb = cur_lb
+        if thresh <= EPS:
+            if lb > 1e-6:
+                return False
+        elif lb >= thresh - EPS:
+            return False
+
+        tol = 1e-5 * max(1.0, ub)
+        if ub - lb <= tol:
+            return ub <= 1e-6 if thresh <= EPS else ub < thresh - EPS
+        if len(simplex) >= 4 or any(float(np.linalg.norm(w - s)) <= 1e-10 for s in simplex):
+            return True
+        simplex.append(w)
+
+    # Unconverged after iteration cap: fail safe.
+    return True
 
 
 def _point_inside_obs_xy(x_mm: float, y_mm: float, obs: dict, tol_mm: float = 0.0) -> bool:
