@@ -1,4 +1,4 @@
-"""D8 실제 장비 1~3단계 — model.pt 없이 dice_pick 방식(높이)으로 원통이나 주사위 하나를 찾아 D5, D6 결과 파일을 만든다.
+"""D8 실제 장비 1~3단계 — dice_pick 방식(높이)으로 원통이나 주사위 하나를 찾아 D5, D6 결과 파일을 만든다.
 
 실행: python find_cylinder.py          촬영, 검출, 좌표변환을 차례로 한다 (놓을 곳을 저장하기 전에 쓴다)
       python find_cylinder.py capture | detect | base   한 단계만 (2_run_all.py real과 D9 앱이 부른다)

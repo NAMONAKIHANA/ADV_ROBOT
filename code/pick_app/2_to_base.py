@@ -5,8 +5,7 @@
 한 점만 바꾸지 않고, D5 마스크(target_mask.png) 안에서 depth가 있는 픽셀을 모두 같은 식으로 베이스 좌표 점으로 바꾼다.
 물체 윗면이 평평하지 않거나(비정형 물체) 카메라가 작업대를 비스듬히 봐도, 베이스 좌표에서는 Z가 곧 높이라 가장 높은 곳을 바로 고를 수 있다.
 실행: python 2_to_base.py      (code/pick_app에서 실행한다)
-연습: python 2_to_base.py sample   (D5 python model_detect.py detect sample이 captures/sample에 쓴 연습 target.json을 읽는다. 결과 base_target.json은 연습 파일(practice true)이 된다.
-                                     model.pt 없이 D5 README의 target.json 예시를 저장해 쓰면 mask가 없으므로 높이로 그린 마스크를 쓴다)
+연습: python 2_to_base.py sample   (captures/sample의 연습 target.json을 읽는다. 결과는 연습 파일(practice true)이 된다)
 필요: target.json과 그것이 가리키는 장면 depth·target_mask.png·floor_depth.tiff, intrinsics.json, T_base_cam.json
       연습이면 0_make_sample.py가 intrinsics.json과 T_base_cam.json을 만든다.
       실제 장비면 setup_tools.py intrinsics가 intrinsics.json을 만들고, T_base_cam.json은 setup_tools.py home real이 만든다.
@@ -127,12 +126,12 @@ def height_mask(depth: np.ndarray, floor: np.ndarray, u: float, v: float) -> np.
 
 def mask_points(target: dict, k: dict, t_base_cam: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """마스크 안에서 depth가 있는 픽셀을 모두 베이스 좌표 점으로 바꾼다. (물체 점 3×N, 같은 픽셀의 빈 작업대 점 3×M)."""
-    how = "python model_detect.py detect를 다시 실행하세요(연습이면 sample을 붙입니다). 연습 장면 사진이 없으면 python 0_make_sample.py를 먼저 실행합니다(model.pt 없이 됩니다)."
+    how = "python find_cylinder.py detect를 다시 실행하세요."
     if "mask" not in target and not PRACTICE_TARGET:
         raise SystemExit(f"target.json에 mask가 없습니다. 예전 D5 코드로 만든 파일입니다. {how}")
     depth_path = Path(target["depth"])
     depth = read_image(depth_path, how)
-    floor = read_image(depth_path.parent / "floor_depth.tiff", "model_detect.py capture(연습은 0_make_sample.py)로 빈 작업대를 먼저 찍으세요.")
+    floor = read_image(depth_path.parent / "floor_depth.tiff", "python setup_tools.py floor로 빈 작업대를 먼저 찍으세요.")
     if "mask" in target:
         mask = read_image(Path(target["mask"]), how) > 0
     else:
@@ -145,7 +144,7 @@ def mask_points(target: dict, k: dict, t_base_cam: np.ndarray) -> tuple[np.ndarr
     if points[0].shape[1] == 0:
         raise SystemExit("마스크 안에 depth가 있는 픽셀이 없습니다. D5 target.png에서 마스크가 물체 위에 있는지 보세요.")
     if points[1].shape[1] == 0:
-        raise SystemExit("마스크 아래 빈 작업대 depth가 모두 비었습니다. 빈 작업대를 다시 찍으세요(D5 captures/floor_depth.tiff를 지우고 model_detect.py capture).")
+        raise SystemExit("마스크 아래 빈 작업대 depth가 모두 비었습니다. 빈 작업대를 다시 찍으세요(python setup_tools.py floor).")
     return points[0], points[1]
 
 
@@ -204,7 +203,7 @@ def show_check_moves() -> None:
 
 def main() -> None:
     BASE_PATH.unlink(missing_ok=True)  # 이번에 못 바꾸면 지난 결과가 남지 않게 먼저 지운다
-    how = "python 0_make_sample.py 번호, python model_detect.py detect sample을 먼저 실행하세요. code/pick_app에 model.pt가 있어야 합니다(없으면 강사에게 받으세요)." if PRACTICE_TARGET else "터미널이 code/pick_app 폴더인지 먼저 확인하세요(cd code/pick_app). 폴더가 맞으면 python model_detect.py detect를 먼저 실행하세요. 연습이면 python 0_make_sample.py 번호, python model_detect.py detect sample을 실행한 뒤 python 2_to_base.py sample로 실행합니다(code/pick_app에 model.pt가 있어야 합니다. 없으면 강사에게 받으세요). 목표 물체가 없으면 만들어지지 않습니다."
+    how = "터미널이 code/pick_app 폴더인지 확인하고 python find_cylinder.py capture, python find_cylinder.py detect를 먼저 실행하세요."
     target = read_json(TARGET_PATH, how)
     k = load_intrinsics()
     t_base_cam, practice_ext = load_extrinsic()

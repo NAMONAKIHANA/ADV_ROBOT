@@ -15,7 +15,7 @@
   GRIP_DEPTH_MM: 있으면 2번(집는 높이)·5번(놓는 높이)을 윗면 + DOWN_MM 대신 윗면 − GRIP_DEPTH_MM(손가락 끝)으로 바꾼다. D7은 그리퍼가 없는 날이라 고치지 않는다
     깊이 검사(작업대, 턱 받침)와 내리는 식은 D8 gripper_tools.py의 checked_depth, lower_to_depth다. 실제 장비 plan은 D8 gripper_tools.py의 JAW_LENGTH_MM이 비어 있으면 멈춘다
 - 집기 전 검사: 실제 장비 plan은 D8 gripper_tools.py로 세 턱이 내려갈 자리가 비었는지 D5 장면 depth에서 본다. 걸리면 경로를 만들지 않는다. 연습 plan은 건너뛴다
-실행: 앱(9_app.py)이 부른다. 단독 실행 없음
+실행: 앱(app.py)이 부른다. 단독 실행 없음
 읽는 파일: base_target.json, robot.json, offset.json(없으면 보정 없이 간다), place.json, 2_move_path.py, gripper_tools.py, robot_view.py, robot_model/hcr3a.npz, pick_settings.json, captures/slots.json
           실제 장비 plan은 gripper_tools.py와 그 파일이 읽는 target.json(장면 depth·마스크), intrinsics.json, T_base_cam.json도 읽는다
 쓰는 파일: captures/slots.json, app_log.csv
@@ -267,7 +267,7 @@ def free_place(root: Path | None, key: str, point: dict) -> dict:
         own = " 클래스마다 따로 놓으려면 D7에서 python setup_tools.py place class로 자리를 저장하세요." if key == "default" else ""
         raise SystemExit(
             f"{where}(X {point['x_mm']:.0f}, Y {point['y_mm']:.0f})에 이미 물체를 놓았습니다. 카메라로 본 것이 아니라 앞서 옮길 때 앱에 남은 기록입니다. "
-            f"그 자리를 비우고 「놓을 곳 비우기」를 누른 뒤 다시 촬영하세요. 다른 물체를 옮기려던 것이면 D5 model_detect.py의 TARGET을 그 물체의 번호로 바꾸세요.{own}"
+            f"그 자리를 비우고 「놓을 곳 비우기」를 누른 뒤 다시 촬영하세요.{own}"
         )
     return {"key": key, "name": place_name(key), **{k: point[k] for k in ("x_mm", "y_mm", "z_mm")}}
 

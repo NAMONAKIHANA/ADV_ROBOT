@@ -396,7 +396,7 @@ class TestTwinApiAndRunner(unittest.TestCase):
     def _import_app(self):
         import importlib
 
-        return importlib.import_module("9_app")
+        return importlib.import_module("app")
 
     def test_default_sim_scene_all_objects_pickable_with_detour(self) -> None:
         import math

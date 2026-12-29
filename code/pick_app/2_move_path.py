@@ -251,7 +251,7 @@ def check_spots(real: bool, target: dict, place: dict, files: tuple) -> None:
             if data is not None and data.get("practice") is not False:
                 raise SystemExit(f"{path.as_posix()}이 연습 파일입니다. 실제 장비로 다시 만드세요.")
     if math.dist((target["x_mm"], target["y_mm"]), (place["x_mm"], place["y_mm"])) < SAME_SPOT_MM:
-        raise SystemExit("물체와 놓을 곳이 같은 자리입니다. 물체를 집을 자리에 두고 D5, D6을 다시 실행하세요. 연습이면 D5에서 python 0_make_sample.py 1처럼 다른 장면 번호로 다시 만든 뒤 D5 python model_detect.py detect sample, D6 python 2_to_base.py sample을 다시 실행합니다.")
+        raise SystemExit("물체와 놓을 곳이 같은 자리입니다. 물체를 집을 자리에 두고 다시 촬영하세요.")
     for label, spot in (("물체", target), ("놓을 곳", place)):
         if spot["z_mm"] + DOWN_MM >= SAFE_Z_MM:
             raise SystemExit(f"{label} 윗면 Z {spot['z_mm']:.1f} mm + DOWN_MM이 SAFE_Z_MM {SAFE_Z_MM:.0f} mm 이상입니다.")

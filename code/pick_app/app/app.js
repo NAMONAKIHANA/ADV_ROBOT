@@ -1,5 +1,5 @@
 "use strict";
-// D9 협동로봇 제어 화면. 서버(9_app.py)의 /api/만 부른다. 로봇을 움직이는 요청은 확인 창을 거친 뒤에만 보낸다.
+// D9 협동로봇 제어 화면. 서버(app.py)의 /api/만 부른다. 로봇을 움직이는 요청은 확인 창을 거친 뒤에만 보낸다.
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const STATUS_TEXT = { ok: "통과", fail: "실패", warn: "경고" };
@@ -59,7 +59,7 @@ async function api(path, body) {
   try {
     response = await fetch(path, options);
   } catch {
-    return { ok: false, reason: "앱 서버에 연결하지 못했습니다. 터미널에서 python 9_app.py가 켜져 있는지 확인하세요." };
+    return { ok: false, reason: "앱 서버에 연결하지 못했습니다. 터미널에서 python app.py가 켜져 있는지 확인하세요." };
   }
   try {
     return await response.json();

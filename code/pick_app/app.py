@@ -1,6 +1,6 @@
 """D9 시연 앱 — D1~D8 결과를 읽어 점검하고, 촬영 → 검출 → 경로 → 확인 → 동작으로 물체를 집어 옮긴다.
 
-실행: python 9_app.py real       (카메라, HCR-3A, 그리퍼. 조가 스스로 실행한다)
+실행: python app.py real       (카메라, HCR-3A, 그리퍼. 조가 스스로 실행한다)
 - 이 컴퓨터(127.0.0.1)에서만 열린다. 화면은 app/ 폴더, API는 /api/ 아래다
 - 로봇은 화면의 「동작」(경로 검사 통과 + 비상정지 확인 + 확인 번호)과 「촬영 대기 자세로 보내기」에서만 움직인다
 - 한 번에 한 요청만 실행한다. 실행 중 다른 요청은 「실행 중」으로 거절한다
@@ -1375,7 +1375,7 @@ class App:
     def _stages(self) -> list[tuple[str, Path, list[str], list[Path]]]:
         return [
             (name, (self.root / folder).resolve(), args, [(self.root / out).resolve() for out in outs])
-            for name, folder, args, outs in self.run_all.stage_plan(True, 0)[:3]  # 4단계(모션)는 pick_engine이 한다
+            for name, folder, args, outs in self.run_all.stage_plan()  # 4단계(모션)는 pick_engine이 한다
         ]
 
     # ---------- 점검 ----------
@@ -1808,9 +1808,6 @@ class App:
             elif assets is None or target is not None:
                 objects = twin_objects(self.root / "objects.csv", k, t, (target["u"], target["v"]) if target else None)
                 box = self._target_box(objects, target, k, t, mask)
-                names = readiness._class_names(self.root) or {}  # objects.csv의 class는 번호다. torch가 없으면 번호 그대로
-                for o in objects:
-                    o["class"] = names.get(int(o["class"]), o["class"]) if o["class"].isdigit() else o["class"]
         except SystemExit as e:
             notes.append(f"카메라·물체를 그리지 못했습니다: {e}")
         if not objects:

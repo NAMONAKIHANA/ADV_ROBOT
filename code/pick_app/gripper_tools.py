@@ -45,7 +45,7 @@ D9 디지털 트윈 — 집는 자리와 놓는 자리에서 세 턱이 내려�
 - 상태: ok 닿는다 / wide 벌린 턱보다 물체가 넓어 턱이 물체 위로 내려간다 / miss 다 닫아도 닿지 않는다 / near 놓은 뒤 여는 턱이 다른 자리에 놓은 물체에 닿을 수 있다
 - 턱마다 따로 본다. 물체는 움직이지 않는다고 본다(D8 gripper_tools.py와 같다). 실제 그리퍼는 세 턱이 함께 닫혀 먼저 닿은 턱이 물체를 밀 수 있다
 - 실제 장비에서 경로를 막는 검사는 D8 gripper_tools.py다. 그쪽은 장면 depth의 점으로 보고, 여기는 bbox로 본다
-실행: 단독 실행 없음. 9_app.py가 부른다
+실행: 단독 실행 없음. app.py가 부른다
 """
 
 import dataclasses
@@ -300,17 +300,17 @@ def _read_json(path: Path, how: str) -> dict:
 
 def _read_image(path: Path) -> np.ndarray:
     if not path.exists():
-        raise SystemExit(f"집기 전 검사: {path.as_posix()}이 없습니다. python model_detect.py capture와 python model_detect.py detect를 다시 실행하세요.")
+        raise SystemExit(f"집기 전 검사: {path.as_posix()}이 없습니다. python find_cylinder.py capture와 python find_cylinder.py detect를 다시 실행하세요.")
     return cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_UNCHANGED)  # cv2.imread는 한글이 든 경로를 못 읽는다
 
 
 def scene_points(code_dir: Path) -> tuple[np.ndarray, np.ndarray]:
     """D5 장면 depth에서 잰 픽셀을 모두 베이스 좌표 점(3×N, mm)으로 바꾼다. 둘째 값은 점마다 목표 물체 마스크 안인가(N개)."""
-    target = _read_json(code_dir / "target.json", "python model_detect.py detect를 다시 실행하세요.")
+    target = _read_json(code_dir / "target.json", "python find_cylinder.py detect를 다시 실행하세요.")
     k = _read_json(code_dir / "intrinsics.json", "python setup_tools.py intrinsics를 실행하세요.")
     t = np.array(_read_json(code_dir / "T_base_cam.json", "python setup_tools.py home real을 실행하세요.").get("T_base_cam"), dtype=float)
     if "depth" not in target or "mask" not in target or t.shape != (4, 4) or any(key not in k for key in ("fx", "fy", "cx", "cy")):
-        raise SystemExit("집기 전 검사: D5 target.json의 depth·mask 경로, D6 intrinsics.json의 fx·fy·cx·cy, D6 T_base_cam.json의 4×4 행렬 중 빠진 것이 있습니다. D5 model_detect.py와 D6 setup_tools.py home real을 다시 실행하세요.")
+        raise SystemExit("집기 전 검사: D5 target.json의 depth·mask 경로, D6 intrinsics.json의 fx·fy·cx·cy, D6 T_base_cam.json의 4×4 행렬 중 빠진 것이 있습니다. find_cylinder.py와 setup_tools.py home real을 다시 실행하세요.")
     depth = _read_image(code_dir / target["depth"])
     mask = _read_image(code_dir / target["mask"]) > 0
     v, u = np.nonzero(np.isfinite(depth) & (depth > 0))  # 빈 픽셀(NaN, 0)은 뺀다

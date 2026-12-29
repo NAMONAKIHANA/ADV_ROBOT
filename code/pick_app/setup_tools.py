@@ -2,6 +2,7 @@
 
   python setup_tools.py robot                dice_pick 값으로 실제 장비 설정 파일을 만든다
   python setup_tools.py intrinsics           카메라 내부값을 intrinsics.json에 저장한다
+  python setup_tools.py floor                빈 작업대를 찍어 captures/floor_depth.tiff에 저장한다
   python setup_tools.py handeye [real|solve] 손목 카메라 위치를 구해 eye_in_hand.json에 저장한다
   python setup_tools.py home [real]          촬영 대기 자세와 T_base_cam.json을 저장한다
   python setup_tools.py place [class]        놓을 곳을 place.json에 저장한다
@@ -30,7 +31,7 @@ OFFSET_PATH = Path("offset.json")  # setup_tools.py offset가 그 자리로 간 
 MOVE_LOG = Path("captures") / "move_log.csv"  # setup_tools.py move의 이동 기록. setup_tools.py offset가 여기서 5회를 읽으므로 T_base_cam.json을 새로 저장하면 이름을 바꿔 둔다
 TEMPLATE_PATH = Path("robot_template.json")  # 실제 장비 robot.json 양식. real 실행에서 robot.json이 없거나 연습 파일이면 이것으로 만든다
 INTRINSICS_PATH = Path("intrinsics.json")
-FLOOR_PATH = Path("captures/floor_depth.tiff")  # D5 model_detect.py capture가 홈 포즈에서 찍은 빈 작업대 depth
+FLOOR_PATH = Path("captures/floor_depth.tiff")  # setup_tools.py floor가 홈 포즈에서 찍은 빈 작업대 depth
 TABLE_MARGIN_MM = 40.0  # 손가락 끝은 작업대 면에서 이만큼 위까지만 내려간다. 강사 장비 값(z_min 38 mm, 작업대 면 −2 mm)의 차이
 VERTICAL_TOL_DEG = 2.0  # 끝단 Z축이 바로 아래(−Z)에서 이 각도 안이면 수직으로 본다
 TOOL_CAM_MIN_MM = 10.0  # 카메라는 끝단에서 이보다 멀리 달려 있다. 이동 성분이 모두 이보다 작으면 m 단위로 적힌 것으로 본다
@@ -131,7 +132,7 @@ def detect_limits(t_base_cam: np.ndarray, pose: robot_io.Pose, tool_offset_mm: f
     k = json.loads(INTRINSICS_PATH.read_text(encoding="utf-8")) if INTRINSICS_PATH.exists() else {}
     floor = cv2.imread(str(FLOOR_PATH), cv2.IMREAD_UNCHANGED) if FLOOR_PATH.exists() else None
     if k.get("practice") is not False or floor is None or floor.ndim != 2:
-        print(f"작업 범위를 정하지 못했습니다: 실제 카메라의 intrinsics.json(python setup_tools.py intrinsics)과 빈 작업대 depth({FLOOR_PATH.as_posix()}, python model_detect.py capture)가 필요합니다.")
+        print(f"작업 범위를 정하지 못했습니다: 실제 카메라의 intrinsics.json(python setup_tools.py intrinsics)과 빈 작업대 depth({FLOOR_PATH.as_posix()}, python setup_tools.py floor)가 필요합니다.")
         return None
     v, u = np.mgrid[0 : floor.shape[0] : 8, 0 : floor.shape[1] : 8]
     z = floor[v, u].astype(float)
@@ -743,7 +744,7 @@ def main_place() -> None:
 
 실행: python setup_tools.py place          공통 놓을 곳으로 저장한다(place.json의 x_mm, y_mm, z_mm)
       python setup_tools.py place class    그 물체의 클래스(base_target.json의 name) 전용 놓을 곳으로 저장한다(place.json의 by_class)
-순서: 물체를 놓을 곳에 둔다 → D5 model_detect.py capture, model_detect.py → D6 2_to_base.py → python setup_tools.py place 또는 python setup_tools.py place class
+순서: 물체를 놓을 곳에 둔다 → python find_cylinder.py → python setup_tools.py place 또는 python setup_tools.py place class
 저장한 뒤에는 물체를 집을 자리로 옮기고 D5, D6을 다시 실행한다. 그래야 base_target.json이 집을 자리가 된다.
 놓을 곳은 카메라 화면 안이어야 한다. class로 저장한 자리는 그 클래스의 물체만 간다. 다른 클래스는 공통 놓을 곳으로 간다.
     """
@@ -770,7 +771,7 @@ def main_place() -> None:
     PLACE_PATH.write_text(json.dumps(place, ensure_ascii=False, indent=2), encoding="utf-8")
     if practice:
         print("연습 파일로 계산한 값입니다. 실제 로봇에는 쓰지 않습니다.")
-    print("이제 물체를 집을 자리로 옮기고 model_detect.py capture, model_detect.py detect, 2_to_base.py를 다시 실행하세요.")
+    print("이제 물체를 집을 자리로 옮기고 python find_cylinder.py를 다시 실행하세요.")
 
 
 CODE = Path(__file__).resolve().parent
@@ -1073,9 +1074,29 @@ captures/mm_error_d2.json, captures/mm_error_d5.json이 있으면 D2 높이 오�
     show_chain()
 
 
+def main_floor() -> None:
+    """빈 작업대의 depth를 captures/floor_depth.tiff에 저장한다. home real이 작업 범위를 정할 때 읽는다.
+
+실행: python setup_tools.py floor
+로봇을 홈 포즈에 두고 찍는다. 카메라나 작업대가 움직였으면 다시 찍는다. 로봇은 움직이지 않는다.
+    """
+    if sys.argv[1:]:
+        raise SystemExit("인자가 없습니다. python setup_tools.py floor로 실행하세요.")
+    input("로봇이 홈 포즈인지 보고, 작업대 위를 모두 치운 뒤 Enter > ")
+    try:
+        _, depth, _ = dice_pick.capture()
+    except robot_io.SafetyError as error:
+        raise SystemExit(f"촬영하지 못했습니다: {error}") from None
+    FLOOR_PATH.parent.mkdir(exist_ok=True)
+    if not cv2.imwrite(str(FLOOR_PATH), depth):
+        raise SystemExit(f"{FLOOR_PATH.as_posix()}를 저장하지 못했습니다.")
+    print("저장:", FLOOR_PATH.as_posix())
+
+
 TOOLS = {
     "robot": main_robot,
     "intrinsics": main_intrinsics,
+    "floor": main_floor,
     "handeye": main_handeye,
     "home": main_home,
     "place": main_place,

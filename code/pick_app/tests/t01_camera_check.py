@@ -18,7 +18,7 @@ def main() -> None:
         "numpy": SimpleNamespace(ndarray=object),
         "mecheye.area_scan_3d_camera": sdk,
     }):
-        d9 = importlib.import_module("9_app")
+        d9 = importlib.import_module("app")
         app = d9.App(d9.ROOT)
         probe = d9.POST_ROUTES["/api/camera/check"]
         connection = sdk.Camera.return_value

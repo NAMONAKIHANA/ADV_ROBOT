@@ -1,26 +1,25 @@
-"""D9 준비 점검 — D1~D8 결과가 시연 앱에 필요한 모양으로 있는지 M1~M12 항목마다 본다. 파일만 읽고 아무것도 쓰지 않는다.
+"""D9 준비 점검 — D1~D8 결과가 시연 앱에 필요한 모양으로 있는지 M4~M12 항목마다 본다. 파일만 읽고 아무것도 쓰지 않는다.
 
 실행: python readiness.py          연습 모드. 연습 파일(practice: true)도 통과로 본다
       python readiness.py real     실제 장비 모드. D6~D8 연습 파일은 「연습 값」으로 실패한다
       (실행한다. 점검 대상은 이 파일의 부모 폴더 code/ 아래 D4~D9)
-읽는 파일: model.pt, model_detect.py, model_detect.py, captures/floor_depth.tiff(실제 장비 모드, 있는지만), intrinsics.json,
+읽는 파일: intrinsics.json,
           2_to_base.py, T_base_cam.json, robot.json, offset.json, place.json, 2_move_path.py, gripper_tools.py,
           pick_settings.json
-점검 항목 함수 m1~m12는 {id, day, title, status, reason, fix} 딕셔너리 하나를 돌려준다. status는 'ok' | 'fail' | 'warn'. day는 고칠 파일이 있는 날이다.
-run_all(root, real)이 12개를 모아 준다.
+점검 항목 함수 m4~m12는 {id, day, title, status, reason, fix} 딕셔너리 하나를 돌려준다. status는 'ok' | 'fail' | 'warn'. day는 고칠 파일이 있는 날이다.
+run_all(root, real)이 9개를 모아 준다.
 
 놓을 곳은 클래스마다 한 자리다(M11, place_spots). place.json의 by_class[이름] 점이고, by_class가 없으면 공통 점(x_mm, y_mm, z_mm) 하나다.
   자리의 Z가 robot.json의 workspace_mm 안이어야 한다. X, Y가 밖이면 경고한다(놓을 곳은 X, Y가 밖이어도 로봇이 간다).
 
 2_to_base.py(load_extrinsic)와 robot_io.py(load_limits)는 importlib으로 불러 그대로 쓴다. 둘 다 import할 때
-파일을 읽지 않는다(2_to_base.py는 sys.argv[1] == "sample"만 본다). torch는 M1에서 model.pt를 읽을 때만 불러온다.
+파일을 읽지 않는다(2_to_base.py는 sys.argv[1] == "sample"만 본다).
 """
 
 import ast
 import importlib.util
 import json
 import math
-import pickle
 import sys
 import tokenize
 from pathlib import Path
@@ -107,87 +106,6 @@ def _ok(item: str, day: str, title: str, reason: str) -> dict:
 
 def _practice_fail(real: bool, data: dict) -> bool:
     return real and data.get("practice") is True
-
-
-def _target(root: Path):
-    """model_detect.py의 TARGET(정수). 못 읽으면 None."""
-    value = _constant(root / "model_detect.py", "TARGET")
-    return value if _is_int(value) else None
-
-
-def _class_names(root: Path) -> dict[int, str] | None:
-    """model.pt의 classes {번호: 이름}. torch가 없거나 못 읽으면 None."""
-    try:
-        import torch
-    except ImportError:
-        return None
-    try:
-        saved = torch.load(root / "model.pt", map_location="cpu", weights_only=True)
-        return {int(k): str(v) for k, v in saved["classes"].items()}
-    except (OSError, EOFError, KeyError, TypeError, ValueError, AttributeError, RuntimeError, pickle.UnpicklingError):  # 손상·모양이 다른 파일은 모두 「못 읽음」
-        return None
-
-
-# ---------- M1 ~ M3 ----------
-
-
-def _by_height(root: Path, real: bool) -> bool:
-    return real and _constant(root / "2_run_all.py", "FIND_BY_HEIGHT") is True
-
-
-def m1(root: Path, real: bool) -> dict:
-    day, title = "D4→D5", "검출 모델 model.pt"
-    if _by_height(root, real):
-        return _ok("M1", "D8", title, "모델을 쓰지 않습니다. find_cylinder.py가 크기로 원통과 주사위를 찾습니다.")
-    fix = "학습한 `model.pt`를 `code/pick_app`에 둔다"
-    path = root / "model.pt"
-    if not path.exists():
-        return _result("M1", day, title, "fail", "model.pt가 없습니다.", fix)
-    target = _target(root)
-    if target is None:
-        return _result("M1", day, title, "fail", "model_detect.py의 TARGET을 읽을 수 없어 클래스를 대조하지 못합니다.", "D5 실습 2: `TARGET`에 목표 물체의 클래스 번호를 넣는다")
-    if importlib.util.find_spec("torch") is None:
-        return _result("M1", day, title, "warn", "model.pt가 있습니다. torch가 없어 `classes`에 TARGET 번호가 있는지는 확인하지 못했습니다.", "torch가 설치된 환경에서 다시 점검한다")
-    names = _class_names(root)
-    if names is None:
-        return _result("M1", day, title, "fail", "model.pt를 읽을 수 없거나 `classes`가 없습니다.", fix)
-    if target not in names:
-        return _result("M1", day, title, "fail", f"model.pt의 클래스 {sorted(names)}에 TARGET {target}이 없습니다.", "D4에서 목표 물체를 포함해 학습한 model.pt를 복사하거나 D5 `TARGET`을 클래스 번호에 맞춘다")
-    return _ok("M1", day, title, f"model.pt에 클래스 {target}({names[target]})가 있습니다.")
-
-
-def m2(root: Path, real: bool) -> dict:
-    day, title = "D5", "목표 물체와 작업대 영역(model_detect.py)"
-    if _by_height(root, real):
-        return _ok("M2", "D8", title, "모델을 쓰지 않습니다. find_cylinder.py가 크기로 원통과 주사위를 찾습니다.")
-    path = root / "model_detect.py"
-    fix = "D5 실습 2: `ROI_PX`를 작업대 사각형으로 채운다"
-    if not path.exists():
-        return _result("M2", day, title, "fail", "model_detect.py가 없습니다.", "git에서 파일을 다시 받는다")
-    if _has_blank(path):
-        return _result("M2", day, title, "fail", "model_detect.py에 빈칸(____)이 남아 있습니다.", "D5 실습 2: 빈칸을 모두 채운다")
-    if _target(root) is None:
-        return _result("M2", day, title, "fail", "TARGET이 정수가 아닙니다.", "D5 실습 2: `TARGET`에 목표 물체의 클래스 번호를 넣는다")
-    roi = _constant(path, "ROI_PX")
-    if not (isinstance(roi, tuple) and len(roi) == 4 and all(_is_num(a) for a in roi)):
-        return _result("M2", day, title, "fail", "ROI_PX가 None이거나 (u0, v0, u1, v1) 숫자 4개가 아닙니다.", fix)
-    if real and not (root / "captures/floor_depth.tiff").exists():  # D6가 작업대 Z·물체 높이를 이 사진으로 구한다
-        return _result(
-            "M2", day, title, "warn", "빈 작업대 사진 captures/floor_depth.tiff가 없습니다. 첫 촬영에서 빈 작업대를 먼저 찍습니다.",
-            "첫 촬영 전에 작업대 위 물체를 모두 치운다(D5 `model_detect.py capture`가 빈 작업대부터 찍는다)",
-        )
-    return _ok("M2", day, title, f"TARGET {_target(root)}, ROI_PX {roi}")
-
-
-def m3(root: Path, real: bool) -> dict:
-    day, title = "D5", "검출 점수 문턱 SCORE_MIN"
-    if _by_height(root, real):
-        return _ok("M3", "D8", title, "모델을 쓰지 않습니다. find_cylinder.py가 크기로 원통과 주사위를 찾습니다.")
-    fix = "D5 `model_detect.py`의 `SCORE_MIN`을 0~1 사이 숫자로 되돌린다"
-    value = _constant(root / "model_detect.py", "SCORE_MIN")
-    if not _is_num(value) or not 0 <= value <= 1:
-        return _result("M3", day, title, "fail", f"SCORE_MIN이 0~1 사이 숫자가 아닙니다 ({'읽을 수 없음' if value is _MISSING else value}).", fix)
-    return _ok("M3", day, title, f"SCORE_MIN {value}")
 
 
 # ---------- M4 ~ M7 ----------
@@ -308,16 +226,10 @@ def m8(root: Path, real: bool) -> dict:
     move_path = root / "2_move_path.py"
     if not move_path.exists() or _has_blank(move_path):
         return _result("M8", day, title, "fail", "2_move_path.py가 없거나 빈칸(____)이 남아 있습니다.", "D7 실습 2: 빈칸을 모두 채운다")
-    names, target = _class_names(root), _target(root)
-    name = names.get(target) if names and target is not None else None
-    if name is not None:
-        if _origin(data, name) is None:
-            return _result("M8", day, title, "fail", f"목표 클래스 {name}의 놓을 곳이 없습니다.", f"D7 실습 1 `setup_tools.py place class`로 {name}의 놓을 곳을 저장한다")
-        return _ok("M8", day, title, f"{name}의 놓을 곳이 있습니다.")
     by_class = data.get("by_class")
     if _point(data) is None and not (isinstance(by_class, dict) and any(_point(v) for v in by_class.values())):
         return _result("M8", day, title, "fail", "놓을 곳 점(x_mm, y_mm, z_mm)이 없습니다.", fix)
-    return _ok("M8", day, title, "놓을 곳이 있습니다 (클래스 이름은 확인하지 못했습니다).")
+    return _ok("M8", day, title, "놓을 곳이 있습니다.")
 
 
 def m9(root: Path, real: bool) -> dict:
@@ -474,11 +386,11 @@ def m12(root: Path, real: bool) -> dict:
     return _ok("M12", day, title, shown or "덮어쓰는 값이 없어 D7 2_move_path.py 값을 씁니다.")
 
 
-CHECKS = (m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12)
+CHECKS = (m4, m5, m6, m7, m8, m9, m10, m11, m12)
 
 
 def run_all(root: Path, real: bool, nooffset: bool = False) -> list[dict]:
-    """M1~M12를 순서대로 점검한 결과. root는 code/ 폴더, real이면 실제 장비 모드. nooffset이면 M7은 offset.json을 보지 않고 경고만 낸다."""
+    """M4~M12를 순서대로 점검한 결과. root는 code/ 폴더, real이면 실제 장비 모드. nooffset이면 M7은 offset.json을 보지 않고 경고만 낸다."""
     # 앱을 nooffset으로 열면 pick_engine이 offset.json을 읽지 않으므로 M7도 읽지 않는다
     skipped = _result("M7", "D6", "위치 보정 offset.json", "warn", "nooffset으로 열어 offset.json을 쓰지 않습니다. 보정 없이 움직입니다.", "보정하려면 nooffset 없이 다시 연다")
     return [skipped if nooffset and check is m7 else check(Path(root), real) for check in CHECKS]
