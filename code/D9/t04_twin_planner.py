@@ -864,6 +864,108 @@ class TestTwinPlanner(unittest.TestCase):
         self.assertIsNone(slot_full)
         self.assertIn("적재 공간", err_full)
 
+    def test_tilted_flat_cylinder_no_false_bottom_hemisphere_and_real_hits(self) -> None:
+        import twin_planner as tp
+
+        # 12 deg tilted open-jaw cylinder (R=63.95) 35 mm above box top (135 mm) -> rim min Z ~156.7, clearance 21.7 > 15 -> NO hit
+        tilt = math.radians(12.0)
+        L = 172.0
+        bot = np.array([200.0, -250.0, 170.0], dtype=float)
+        top = np.array([200.0 - L * math.sin(tilt), -250.0, 170.0 + L * math.cos(tilt)], dtype=float)
+        obs_box = _make_obs("below_box", 200.0, -250.0, 120.0, 120.0, 135.0)
+        obs_cyl = _make_obs("below_cyl", 200.0, -250.0, 120.0, 120.0, 135.0, kind="cylinder")
+        self.assertFalse(tp._tool_cylinder_hits_obstacle(top, bot, 63.95, obs_box, margin_mm=15.0))
+        self.assertFalse(tp._tool_cylinder_hits_obstacle(top, bot, 63.95, obs_cyl, margin_mm=15.0))
+
+        # Raise box top to 145 mm -> rim min Z ~156.7, clearance 11.7 < 15 -> MUST hit
+        obs_box_close = _make_obs("below_close", 200.0, -250.0, 120.0, 120.0, 145.0)
+        self.assertTrue(tp._tool_cylinder_hits_obstacle(top, bot, 63.95, obs_box_close, margin_mm=15.0))
+
+    def test_open_gripper_two_tier_body_vs_jaw_clearance(self) -> None:
+        import twin_planner as tp
+
+        # Vertical open gripper at (200, -250, z=100): jaw zone z=[100..128] R=63.95, body zone z=[128..272] R=25.5.
+        # Obstacle floating at z=[150..230] with left face at x=250 (50 mm from axis):
+        # clears body (25.5 + 15 = 40.5 < 50) and is above jaw zone (150 >= 128 + 15) -> must PASS.
+        pose = self.robot_io.Pose(200.0, -250.0, 100.0, self.limits.tool_rotation_deg)
+        q = _solve_pose(self.robot_view, self.dh, self.to_flange, self.home_joints, pose)
+        obs_body_clear = _make_obs("high_side", 280.0, -250.0, 60.0, 40.0, 80.0, z_base_mm=150.0)
+        chk_ok = tp.check_linear_segment(
+            self.dh, self.to_flange, self.limits, pose, pose, q, [obs_body_clear],
+            gripper=self.gripper, held_obj=None,
+        )
+        self.assertTrue(chk_ok["ok"], chk_ok)
+
+        # Move same obstacle left face to x=235 (35 mm from axis < 25.5 + 15 = 40.5) -> upper body MUST hit.
+        obs_body_hit = _make_obs("high_hit", 265.0, -250.0, 60.0, 40.0, 80.0, z_base_mm=150.0)
+        chk_hit = tp.check_linear_segment(
+            self.dh, self.to_flange, self.limits, pose, pose, q, [obs_body_hit],
+            gripper=self.gripper, held_obj=None,
+        )
+        self.assertFalse(chk_hit["ok"])
+        self.assertIn("high_hit", chk_hit["colliding_ids"])
+
+    def test_repick_object_from_obstacle_top_and_home_after_stack(self) -> None:
+        import twin_planner as tp
+
+        plat = _make_obs("obs_auto_1", 245.0, -290.0, 60.0, 90.0, 110.0)
+        obj_on_top = _make_cylinder("sim_cyl_1", 245.0, -290.0, height_mm=40.0, diam_mm=40.0, z_base_mm=110.0)
+        vault = tp.PlanVault()
+
+        # 1) Home return from place_above_pose (z = 150 + 55 = 205) right above obstacle-top object must be clear (no false collision)
+        place_above = self.robot_io.Pose(245.0, -290.0, 205.0, self.limits.tool_rotation_deg)
+        q_above = _solve_pose(self.robot_view, self.dh, self.to_flange, self.home_joints, place_above)
+        res_home = tp.plan_request(
+            {"action": "home"},
+            root=CODE_ROOT, limits=self.limits, gripper=self.gripper,
+            current_pose=place_above, current_joints=q_above,
+            objects=[obj_on_top], obstacles=[plat], table_z_mm=0.0, vault=vault,
+        )
+        self.assertTrue(res_home["ok"], res_home)
+        self.assertEqual(res_home["status"], "clear")
+        self.assertEqual(res_home["colliding_obstacles"], [])
+
+        # 2) Re-pick obj_on_top from obs_auto_1 top and place back onto table floor (100, -180)
+        res_repick = tp.plan_request(
+            {
+                "action": "pick_place",
+                "object_id": "sim_cyl_1",
+                "place": {"x_mm": 100.0, "y_mm": -180.0, "z_surface_mm": 0.0, "landing_obstacle_id": None},
+            },
+            root=CODE_ROOT, limits=self.limits, gripper=self.gripper,
+            current_pose=self.home_pose, current_joints=self.home_joints.tolist(),
+            objects=[obj_on_top], obstacles=[plat], table_z_mm=0.0, vault=vault,
+        )
+        self.assertTrue(res_repick["ok"], res_repick)
+        self.assertIn(res_repick["status"], ("clear", "detour_proposed"))
+        close_wp = next(wp for wp in res_repick["safe_path"] if wp["gripper_action"] == "close")
+        self.assertAlmostEqual(close_wp["z_mm"], 133.0, places=2)
+        _assert_inside_workspace(self, self.limits, res_repick["safe_path"])
+
+        # 3) Non-supporting obstacle intruding along jaw 0 ray beside the obstacle-top object must still block jaw clearance
+        jaw0_deg = self.limits.tool_rotation_deg[2] + float(self.gripper.get("jaw_offset_deg", 0.0))
+        rad = math.radians(jaw0_deg)
+        intruder = _make_obs(
+            "side_intruder",
+            245.0 + 60.0 * math.cos(rad),
+            -290.0 + 60.0 * math.sin(rad),
+            20.0,
+            20.0,
+            160.0,
+        )
+        res_blocked = tp.plan_request(
+            {
+                "action": "pick_place",
+                "object_id": "sim_cyl_1",
+                "place": {"x_mm": 100.0, "y_mm": -180.0, "z_surface_mm": 0.0},
+            },
+            root=CODE_ROOT, limits=self.limits, gripper=self.gripper,
+            current_pose=self.home_pose, current_joints=self.home_joints.tolist(),
+            objects=[obj_on_top], obstacles=[plat, intruder], table_z_mm=0.0, vault=vault,
+        )
+        self.assertFalse(res_blocked["ok"])
+        self.assertEqual(res_blocked["status"], "blocked")
+
 
 if __name__ == "__main__":
     unittest.main()
