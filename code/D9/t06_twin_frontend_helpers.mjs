@@ -12,6 +12,7 @@ import {
   snapValueToGrid,
   stepJointsLerp,
 } from "./app/twin/scene_helpers.js";
+import { extractEditableViaPoints } from "./app/twin/operator_ui.js";
 
 test("computeObjectZBase computes base height on obstacle, floor, and missing z_top_mm", () => {
   assert.equal(computeObjectZBase({ z_top_mm: 150, height_mm: 40 }, 0), 110);
@@ -298,4 +299,110 @@ test("stepJointsLerp converges smoothly and computeHeldCenterZ preserves tip off
   assert.deepEqual(cur, target);
 
   assert.equal(computeHeldCenterZ(133, 40, 17), 130);
+});
+
+test("extractEditableViaPoints ignores approach detours and returns one midpoint on clear carry leg", () => {
+  const plan = {
+    safe_path: [
+      { label: "집기 위", x_mm: 100, y_mm: -200, z_mm: 180, step_index: 0 },
+      { label: "우회 경유(접근)", x_mm: 60, y_mm: -140, z_mm: 240, is_detour: true, step_index: 0 },
+      { label: "집기(닫기)", x_mm: 100, y_mm: -200, z_mm: 40, gripper_action: "close", step_index: 0 },
+      { label: "집기 후 상승", x_mm: 100, y_mm: -200, z_mm: 180, step_index: 0 },
+      { label: "놓기 위", x_mm: 300, y_mm: -280, z_mm: 200, step_index: 0 },
+      { label: "놓기(열기)", x_mm: 300, y_mm: -280, z_mm: 40, gripper_action: "open", step_index: 0 },
+      { label: "놓기 후 상승", x_mm: 300, y_mm: -280, z_mm: 200, step_index: 0 },
+    ],
+  };
+
+  assert.deepEqual(extractEditableViaPoints(plan, 0), [
+    { x_mm: 200, y_mm: -240, z_mm: 190 },
+  ]);
+});
+
+test("extractEditableViaPoints returns only carry-leg detour points for pick_place", () => {
+  const plan = {
+    safe_path: [
+      { label: "집기 위", x_mm: 100, y_mm: -200, z_mm: 180, step_index: 0 },
+      { label: "접근 우회", x_mm: 50, y_mm: -120, z_mm: 250, is_detour: true, step_index: 0 },
+      { label: "집기(닫기)", x_mm: 100, y_mm: -200, z_mm: 40, gripper_action: "close", step_index: 0 },
+      { label: "집기 후 상승", x_mm: 100, y_mm: -200, z_mm: 180, step_index: 0 },
+      { label: "운반 우회 1", x_mm: 180, y_mm: -220, z_mm: 260, is_detour: true, step_index: 0 },
+      { label: "운반 우회 2", x_mm: 240, y_mm: -240, z_mm: 240, is_detour: true, step_index: 0 },
+      { label: "놓기 위", x_mm: 300, y_mm: -260, z_mm: 180, step_index: 0 },
+      { label: "놓기(열기)", x_mm: 300, y_mm: -260, z_mm: 40, gripper_action: "open", step_index: 0 },
+      { label: "놓기 후 상승", x_mm: 300, y_mm: -260, z_mm: 180, step_index: 0 },
+    ],
+  };
+
+  assert.deepEqual(extractEditableViaPoints(plan, 0), [
+    { x_mm: 180, y_mm: -220, z_mm: 260 },
+    { x_mm: 240, y_mm: -240, z_mm: 240 },
+  ]);
+});
+
+test("extractEditableViaPoints returns single midpoint on clear pick_place and filters by stepIndex", () => {
+  const plan = {
+    safe_path: [
+      { label: "집기 위", x_mm: 100, y_mm: -200, z_mm: 180, step_index: 0 },
+      { label: "집기(닫기)", x_mm: 100, y_mm: -200, z_mm: 40, gripper_action: "close", step_index: 0 },
+      { label: "집기 후 상승", x_mm: 100, y_mm: -200, z_mm: 180, step_index: 0 },
+      { label: "놓기 위", x_mm: 300, y_mm: -200, z_mm: 180, step_index: 0 },
+      { label: "놓기(열기)", x_mm: 300, y_mm: -200, z_mm: 40, gripper_action: "open", step_index: 0 },
+      { label: "놓기 후 상승", x_mm: 300, y_mm: -200, z_mm: 180, step_index: 0 },
+      { label: "집기 위", x_mm: 200, y_mm: -300, z_mm: 160, step_index: 1 },
+      { label: "집기(닫기)", x_mm: 200, y_mm: -300, z_mm: 40, gripper_action: "close", step_index: 1 },
+      { label: "집기 후 상승", x_mm: 200, y_mm: -300, z_mm: 160, step_index: 1 },
+      { label: "놓기 위", x_mm: 400, y_mm: -340, z_mm: 220, step_index: 1 },
+      { label: "놓기(열기)", x_mm: 400, y_mm: -340, z_mm: 40, gripper_action: "open", step_index: 1 },
+      { label: "놓기 후 상승", x_mm: 400, y_mm: -340, z_mm: 220, step_index: 1 },
+    ],
+  };
+
+  assert.deepEqual(extractEditableViaPoints(plan, 0), [
+    { x_mm: 200, y_mm: -200, z_mm: 180 },
+  ]);
+  assert.deepEqual(extractEditableViaPoints(plan, 1), [
+    { x_mm: 300, y_mm: -320, z_mm: 190 },
+  ]);
+});
+
+test("extractEditableViaPoints returns single midpoint on clear 2-point direct_move", () => {
+  const plan = {
+    safe_path: [
+      { label: "현재 위치", x_mm: 120, y_mm: -200, z_mm: 150 },
+      { label: "이동 목표", x_mm: 280, y_mm: -320, z_mm: 210 },
+    ],
+  };
+
+  assert.deepEqual(extractEditableViaPoints(plan), [
+    { x_mm: 200, y_mm: -260, z_mm: 180 },
+  ]);
+});
+
+test("extractEditableViaPoints preserves carry-leg custom vias and direct_move detours", () => {
+  const carryViaPlan = {
+    safe_path: [
+      { label: "집기 위", x_mm: 100, y_mm: -200, z_mm: 180 },
+      { label: "집기(닫기)", x_mm: 100, y_mm: -200, z_mm: 40, gripper_action: "close" },
+      { label: "집기 후 상승", x_mm: 100, y_mm: -200, z_mm: 180 },
+      { label: "경유점 1", x_mm: 190, y_mm: -250, z_mm: 230 },
+      { label: "놓기 위", x_mm: 300, y_mm: -200, z_mm: 180 },
+      { label: "놓기(열기)", x_mm: 300, y_mm: -200, z_mm: 40, gripper_action: "open" },
+      { label: "놓기 후 상승", x_mm: 300, y_mm: -200, z_mm: 180 },
+    ],
+  };
+  assert.deepEqual(extractEditableViaPoints(carryViaPlan), [
+    { x_mm: 190, y_mm: -250, z_mm: 230 },
+  ]);
+
+  const directDetourPlan = {
+    safe_path: [
+      { label: "시작", x_mm: 100, y_mm: -200, z_mm: 150 },
+      { label: "우회", x_mm: 200, y_mm: -260, z_mm: 250, is_detour: true },
+      { label: "도착", x_mm: 300, y_mm: -200, z_mm: 150 },
+    ],
+  };
+  assert.deepEqual(extractEditableViaPoints(directDetourPlan), [
+    { x_mm: 200, y_mm: -260, z_mm: 250 },
+  ]);
 });
