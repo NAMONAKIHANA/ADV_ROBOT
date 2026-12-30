@@ -270,3 +270,148 @@ export function stepJointsLerp(displayQ, targetQ, dtSec, rate = 18) {
 export function computeHeldCenterZ(tipZ, objHeight, carryDz = 17) {
   return Number(tipZ) + Number(carryDz) - Number(objHeight) * 0.5;
 }
+
+export function isPointReachableInMap(x, y, reachMap) {
+  if (!reachMap || !Array.isArray(reachMap.reachable) || !reachMap.reachable.length) return true;
+  const cols = Number(reachMap.cols);
+  const rows = Number(reachMap.rows);
+  const step = Number(reachMap.step_mm);
+  const xMin = Number(reachMap.x_min);
+  const yMin = Number(reachMap.y_min);
+  if (![cols, rows, step, xMin, yMin].every(Number.isFinite) || cols <= 0 || rows <= 0 || step <= 0) {
+    return true;
+  }
+  const c = Math.max(0, Math.min(cols - 1, Math.floor((Number(x) - xMin) / step)));
+  const r = Math.max(0, Math.min(rows - 1, Math.floor((Number(y) - yMin) / step)));
+  return Number(reachMap.reachable[r * cols + c]) === 1;
+}
+
+export function clampObstacleNumericPatch(obs, patch, workspaceBox) {
+  const b = getWorkspaceBounds(workspaceBox);
+  const spanX = Math.max(20, b.x1 - b.x0);
+  const spanY = Math.max(20, b.y1 - b.y0);
+  const kind = obs?.kind === "cylinder" ? "cylinder" : "box";
+
+  const pickNum = (key, fallback) => {
+    const raw = patch && Object.prototype.hasOwnProperty.call(patch, key) ? toFiniteNumber(patch[key]) : NaN;
+    if (Number.isFinite(raw)) return raw;
+    const prev = toFiniteNumber(obs?.[key]);
+    return Number.isFinite(prev) ? prev : fallback;
+  };
+
+  let wx = clamp(pickNum("width_x_mm", 80), 20, kind === "cylinder" ? Math.min(spanX, spanY) : spanX);
+  let wy = kind === "cylinder" ? wx : clamp(pickNum("width_y_mm", 80), 20, spanY);
+  const h = Math.round(clamp(pickNum("height_mm", 60), 10, 350));
+  const yaw = round1(clamp(pickNum("yaw_deg", 0), -180, 180));
+
+  let hx;
+  let hy;
+  if (kind === "cylinder") {
+    hx = wx * 0.5;
+    hy = wx * 0.5;
+  } else {
+    const rad = (yaw * Math.PI) / 180;
+    const c = Math.abs(Math.cos(rad));
+    const s = Math.abs(Math.sin(rad));
+    hx = 0.5 * (wx * c + wy * s);
+    hy = 0.5 * (wx * s + wy * c);
+  }
+
+  const cx = round1(clamp(pickNum("x_mm", (b.x0 + b.x1) * 0.5), b.x0 + hx, b.x1 - hx));
+  const cy = round1(clamp(pickNum("y_mm", (b.y0 + b.y1) * 0.5), b.y0 + hy, b.y1 - hy));
+
+  return {
+    ...obs,
+    kind,
+    x_mm: cx,
+    y_mm: cy,
+    width_x_mm: round1(wx),
+    width_y_mm: round1(wy),
+    height_mm: h,
+    yaw_deg: yaw,
+  };
+}
+
+export function resolveGoDispatch({
+  pausedConfirmToken = null,
+  draftPlan = null,
+  activeTask = null,
+  loopMode = "fixed_sequence",
+  macroSteps = [],
+  repeatCount = 1,
+  repeatInfinite = false,
+  autoDest = null,
+} = {}) {
+  if (pausedConfirmToken) {
+    const pausedEditFailed = Boolean(draftPlan && draftPlan.ok === false);
+    return {
+      kind: "resume",
+      label: "새 경로 확정 · 이어가기",
+      runnable: !pausedEditFailed,
+    };
+  }
+
+  if (draftPlan && draftPlan.ok && draftPlan.token && activeTask?.action !== "macro") {
+    let label = "로봇 이동 실행 (1회)";
+    if (activeTask?.action === "home") label = "홈 자세 이동 실행";
+    else if (draftPlan.status === "detour_proposed") label = "우회 경로 확정 · 이동";
+    return {
+      kind: "draft",
+      label,
+      runnable: true,
+    };
+  }
+
+  if (loopMode === "auto_remaining" && autoDest) {
+    return {
+      kind: "auto_remaining",
+      label: "자동 수거 실행",
+      runnable: true,
+    };
+  }
+
+  if (Array.isArray(macroSteps) && macroSteps.length > 0) {
+    const repLabel = repeatInfinite ? "무한" : `${Math.max(1, Number(repeatCount) || 1)}회`;
+    return {
+      kind: "fixed_sequence",
+      label: `작업 순서 실행 (${macroSteps.length}단계 × ${repLabel})`,
+      runnable: true,
+    };
+  }
+
+  if (draftPlan && draftPlan.ok && draftPlan.token) {
+    return {
+      kind: "draft",
+      label: draftPlan.status === "detour_proposed" ? "우회 경로 확정 · 이동" : "로봇 이동 실행",
+      runnable: true,
+    };
+  }
+
+  return {
+    kind: "none",
+    label: "로봇 이동 실행",
+    runnable: false,
+  };
+}
+
+export function shouldStopBeforeAutoExecute({ real = false, plan = null } = {}) {
+  if (!plan || !plan.ok) return true;
+  if (real) return true;
+  if (plan.status === "detour_proposed") return true;
+  return false;
+}
+
+export function canDeleteSelectedObstacleOnKey({
+  key = "",
+  activeTag = "",
+  isContentEditable = false,
+  hasOpenDialog = false,
+  selectedObstacle = null,
+} = {}) {
+  if (key !== "Delete" && key !== "Backspace") return false;
+  if (hasOpenDialog || isContentEditable) return false;
+  const tag = String(activeTag || "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return false;
+  if (!selectedObstacle || selectedObstacle.source !== "manual") return false;
+  return true;
+}

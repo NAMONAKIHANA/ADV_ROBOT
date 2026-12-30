@@ -83,6 +83,7 @@ controls.enableZoom = true;  // 전체 화면 작업자 스테이지는 페이�
 
 // ---- 장면 레이어 그룹 ----
 const worldGroup = new THREE.Group();
+const ikReachGroup = new THREE.Group();
 const precisionGridGroup = new THREE.Group();
 precisionGridGroup.visible = false;
 const robotLinksGroup = new THREE.Group();  // model.links 캐시 전용 (리빌드 시 dispose 금지)
@@ -95,6 +96,7 @@ const legacyPathGroup = new THREE.Group();
 const nearOnlyGroup = new THREE.Group();
 scene.add(
   worldGroup,
+  ikReachGroup,
   precisionGridGroup,
   robotLinksGroup,
   robotAttachGroup,
@@ -156,7 +158,9 @@ let liveInterpActive = false;
 let liveLabelText = null;
 let liveHeldCarryDz = 17;
 let precisionGridEnabled = false;
+let ikReachVisible = true;
 let isRunning = false;
+let jogAnim = null; // { path: number[][], startedMs: number, durationMs: number, finalPatch: object|null }
 
 const COORD_KIND_LABELS = {
   object: "물체",
@@ -518,6 +522,96 @@ function buildPrecisionGrid(d, z0) {
     label("X", new THREE.Vector3(x1 + 26, y0 - 26, gz + 2), "#0f6c80", 11, tickOpts),
     label("Y", new THREE.Vector3(x0 - 30, y1 + 24, gz + 2), "#0f6c80", 11, tickOpts),
   );
+}
+
+function buildIkReachOverlay(d, z0) {
+  disposeGroup(ikReachGroup);
+  ikReachGroup.visible = ikReachVisible;
+  const rmap = d?.ik_reach_map;
+  if (!rmap || !Array.isArray(rmap.reachable) || !rmap.cols || !rmap.rows) return;
+  const cols = Number(rmap.cols);
+  const rows = Number(rmap.rows);
+  const xMin = Number(rmap.x_min);
+  const xMax = Number(rmap.x_max);
+  const yMin = Number(rmap.y_min);
+  const yMax = Number(rmap.y_max);
+  const spanX = xMax - xMin;
+  const spanY = yMax - yMin;
+  if (!(spanX > 0 && spanY > 0 && cols > 0 && rows > 0)) return;
+
+  const pxPerCell = 16;
+  const w = cols * pxPerCell;
+  const h = rows * pxPerCell;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+
+  // Diagonal red hatch pattern for unreachable cells
+  const hatch = document.createElement("canvas");
+  hatch.width = 16;
+  hatch.height = 16;
+  const hctx = hatch.getContext("2d");
+  hctx.fillStyle = "rgba(220, 38, 38, 0.14)";
+  hctx.fillRect(0, 0, 16, 16);
+  hctx.strokeStyle = "rgba(220, 38, 38, 0.34)";
+  hctx.lineWidth = 2.2;
+  hctx.beginPath();
+  hctx.moveTo(-4, 16);
+  hctx.lineTo(16, -4);
+  hctx.moveTo(4, 24);
+  hctx.lineTo(24, 4);
+  hctx.stroke();
+  const pattern = ctx.createPattern(hatch, "repeat");
+
+  const isUnreach = (c, r) => {
+    if (c < 0 || c >= cols || r < 0 || r >= rows) return false;
+    return Number(rmap.reachable[r * cols + c]) === 0;
+  };
+
+  // PlaneGeometry UV y=1 maps to top (canvas y=0) -> world yMax, so row r maps to canvas y = (rows - 1 - r) * pxPerCell
+  ctx.fillStyle = pattern;
+  for (let r = 0; r < rows; r += 1) {
+    const cy = (rows - 1 - r) * pxPerCell;
+    for (let c = 0; c < cols; c += 1) {
+      if (!isUnreach(c, r)) continue;
+      ctx.fillRect(c * pxPerCell, cy, pxPerCell, pxPerCell);
+    }
+  }
+
+  // Crisp boundary stroke along edges separating unreachable (0) from reachable (1) cells
+  ctx.strokeStyle = "rgba(220, 38, 38, 0.72)";
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  for (let r = 0; r < rows; r += 1) {
+    const cy = (rows - 1 - r) * pxPerCell;
+    for (let c = 0; c < cols; c += 1) {
+      if (!isUnreach(c, r)) continue;
+      const cx = c * pxPerCell;
+      if (c > 0 && !isUnreach(c - 1, r)) { ctx.moveTo(cx, cy); ctx.lineTo(cx, cy + pxPerCell); }
+      if (c < cols - 1 && !isUnreach(c + 1, r)) { ctx.moveTo(cx + pxPerCell, cy); ctx.lineTo(cx + pxPerCell, cy + pxPerCell); }
+      if (r < rows - 1 && !isUnreach(c, r + 1)) { ctx.moveTo(cx, cy); ctx.lineTo(cx + pxPerCell, cy); }
+      if (r > 0 && !isUnreach(c, r - 1)) { ctx.moveTo(cx, cy + pxPerCell); ctx.lineTo(cx + pxPerCell, cy + pxPerCell); }
+    }
+  }
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  const plane = new THREE.Mesh(
+    new THREE.PlaneGeometry(spanX, spanY),
+    new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  plane.position.set((xMin + xMax) * 0.5, (yMin + yMax) * 0.5, z0 + 0.5);
+  plane.renderOrder = 1;
+  ikReachGroup.add(plane);
 }
 
 async function loadModel() {
@@ -1429,10 +1523,11 @@ function rebuildPlaybackFrames() {
   refreshPlaybackControls();
 }
 
-// ---- 통합 애니메이션 루프 (재생·관절 보간·충돌 펄스 중일 때만 실행) ----
+// ---- 통합 애니메이션 루프 (재생·조그·관절 보간·충돌 펄스 중일 때만 실행) ----
 function needsAnimLoop() {
   if (!isStageVisible()) return false;
   if (playing) return true;
+  if (jogAnim) return true;
   if (liveInterpActive && liveTargetJoints && !reducedMotionQuery.matches) return true;
   if ((collidingIds.size > 0 || collisionSphere) && !reducedMotionQuery.matches) return true;
   return false;
@@ -1487,6 +1582,37 @@ function tickAnim(nowMs) {
             speed,
           });
         }
+      }
+    }
+  }
+
+  if (jogAnim && model) {
+    const elapsed = Math.max(0, nowMs - jogAnim.startedMs);
+    const frac = jogAnim.durationMs > 0 ? Math.min(1, elapsed / jogAnim.durationMs) : 1;
+    const eased = 1 - Math.pow(1 - frac, 3);
+    const path = jogAnim.path;
+    const maxIdx = path.length - 1;
+    const fIdx = eased * maxIdx;
+    const i0 = Math.min(maxIdx, Math.floor(fIdx));
+    const i1 = Math.min(maxIdx, Math.ceil(fIdx));
+    const t = fIdx - i0;
+    const q = path[i0].map((v, k) => v + (path[i1][k] - v) * t);
+    applyLiveVisualPose(q, jogAnim.heldId, "조그 이동", liveHeldCarryDz);
+    if (frac >= 1) {
+      const donePatch = jogAnim.finalPatch;
+      jogAnim = null;
+      if (donePatch) {
+        applyScenePatch({
+          current_joints: donePatch.current_joints,
+          current_pose: donePatch.current_pose,
+          current_flange_pose: donePatch.current_flange_pose,
+          gripper_open: donePatch.gripper_open,
+          held_object_id: donePatch.held_object_id,
+          objects: donePatch.objects,
+        });
+      }
+      if (typeof callbacks.onRobotPoseUpdated === "function") {
+        callbacks.onRobotPoseUpdated(getCurrentPoseSnapshot());
       }
     }
   }
@@ -1661,6 +1787,8 @@ const gizmo = createGizmoController({
     isRunning,
     gridSnap: precisionGridEnabled,
     gridStepMm: 10,
+    ikReachMap: data?.ik_reach_map || null,
+    ikReachVisible,
   }),
   callbacks: {
     onRender: render,
@@ -1792,6 +1920,7 @@ async function load(options = {}) {
   floorZ = tableZOf(data);
   await loadModel();
   buildWorkspace(data, floorZ);
+  buildIkReachOverlay(data, floorZ);
   buildPrecisionGrid(data, floorZ);
   buildRobotAttachments(data);
   buildCamera(data, floorZ, stamp);
@@ -1845,10 +1974,16 @@ function applyScenePatch(patch = {}) {
   if (patch.table_z_mm !== undefined) {
     data.table_z_mm = patch.table_z_mm;
     floorZ = tableZOf(data);
+    buildIkReachOverlay(data, floorZ);
     buildPrecisionGrid(data, floorZ);
+  }
+  if (patch.ik_reach_map !== undefined) {
+    data.ik_reach_map = patch.ik_reach_map;
+    buildIkReachOverlay(data, floorZ);
   }
   if (patch.current_joints !== undefined) data.current_joints = patch.current_joints;
   if (patch.current_pose !== undefined) data.current_pose = patch.current_pose;
+  if (patch.current_flange_pose !== undefined) data.current_flange_pose = patch.current_flange_pose;
   if (patch.held_object_id !== undefined) data.held_object_id = patch.held_object_id;
   if (patch.held_carry_dz_mm !== undefined) data.held_carry_dz_mm = patch.held_carry_dz_mm;
   if (patch.gripper_open !== undefined) data.gripper_open = patch.gripper_open;
@@ -2152,6 +2287,59 @@ function isPrecisionGridEnabled() {
   return precisionGridEnabled;
 }
 
+function setIkReachVisible(enabled) {
+  ikReachVisible = Boolean(enabled);
+  ikReachGroup.visible = ikReachVisible;
+  if (ikReachVisible && data && ikReachGroup.children.length === 0) {
+    buildIkReachOverlay(data, floorZ);
+  }
+  render();
+}
+
+function isIkReachVisible() {
+  return ikReachVisible;
+}
+
+function getCurrentPoseSnapshot() {
+  if (!data) return null;
+  return {
+    current_joints: Array.isArray(liveDisplayJoints) ? [...liveDisplayJoints] : (data.current_joints || data.home_joints || null),
+    current_pose: data.current_pose || null,
+    current_flange_pose: data.current_flange_pose || null,
+    gripper_open: data.gripper_open !== false,
+    tool_offset_mm: Number(data.tool_offset_mm || 0),
+  };
+}
+
+function animateJogJoints(pathJoints, finalPatch = null) {
+  playing = false;
+  liveInterpActive = false;
+  if (finalPatch && data) {
+    if (finalPatch.current_joints !== undefined) data.current_joints = finalPatch.current_joints;
+    if (finalPatch.current_pose !== undefined) data.current_pose = finalPatch.current_pose;
+    if (finalPatch.current_flange_pose !== undefined) data.current_flange_pose = finalPatch.current_flange_pose;
+    if (finalPatch.gripper_open !== undefined) data.gripper_open = finalPatch.gripper_open;
+    if (finalPatch.held_object_id !== undefined) data.held_object_id = finalPatch.held_object_id;
+  }
+  if (!Array.isArray(pathJoints) || pathJoints.length < 2 || !model || reducedMotionQuery.matches) {
+    jogAnim = null;
+    if (finalPatch) applyScenePatch(finalPatch);
+    if (typeof callbacks.onRobotPoseUpdated === "function") {
+      callbacks.onRobotPoseUpdated(getCurrentPoseSnapshot());
+    }
+    return;
+  }
+  const durationMs = Math.min(460, Math.max(180, pathJoints.length * 16));
+  jogAnim = {
+    path: pathJoints.map((q) => q.slice(0, 6).map(Number)),
+    startedMs: performance.now(),
+    durationMs,
+    heldId: finalPatch?.held_object_id ?? liveHeldId,
+    finalPatch,
+  };
+  ensureAnimLoop();
+}
+
 // ---- 기본 UI 이벤트 연결 ----
 if (view && typeof ResizeObserver !== "undefined") {
   let viewResizeRaf = 0;
@@ -2223,6 +2411,10 @@ export const twinScene = {
   setRunningState,
   setPrecisionGrid,
   isPrecisionGridEnabled,
+  setIkReachVisible,
+  isIkReachVisible,
+  animateJogJoints,
+  getCurrentPoseSnapshot,
   setViewAll,
   setViewTop,
   playPlan,

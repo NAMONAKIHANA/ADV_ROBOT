@@ -2,12 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  canDeleteSelectedObstacleOnKey,
+  clampObstacleNumericPatch,
   classifyDraftPlanAlert,
   computeHeldCenterZ,
   computeObjectZBase,
   computeSegmentArrowSpecs,
+  isPointReachableInMap,
   resolveActiveZTargetInfo,
+  resolveGoDispatch,
   selectSequentialPathBadges,
+  shouldStopBeforeAutoExecute,
   snapAndClampPoint3D,
   snapValueToGrid,
   stepJointsLerp,
@@ -406,4 +411,123 @@ test("extractEditableViaPoints preserves carry-leg custom vias and direct_move d
   assert.deepEqual(extractEditableViaPoints(directDetourPlan), [
     { x_mm: 200, y_mm: -260, z_mm: 250 },
   ]);
+});
+
+test("isPointReachableInMap resolves grid cells and defaults true when map is absent", () => {
+  assert.equal(isPointReachableInMap(100, -200, null), true);
+  const map = {
+    x_min: 0, x_max: 60, y_min: -60, y_max: 0, step_mm: 30, cols: 2, rows: 2,
+    // row 0: y in [-60,-30], row 1: y in [-30,0]
+    reachable: [1, 0, 0, 1],
+  };
+  assert.equal(isPointReachableInMap(10, -50, map), true);
+  assert.equal(isPointReachableInMap(50, -50, map), false);
+  assert.equal(isPointReachableInMap(10, -10, map), false);
+  assert.equal(isPointReachableInMap(50, -10, map), true);
+  // Clamps out-of-range coordinates to nearest edge cell
+  assert.equal(isPointReachableInMap(999, -999, map), false);
+});
+
+test("clampObstacleNumericPatch clamps box and cylinder strictly inside workspaceBox", () => {
+  const ws = [[0, 450], [-480, -100], [15, 320]];
+  const box = {
+    id: "obs_1", source: "manual", kind: "box",
+    x_mm: 200, y_mm: -250, z_base_mm: 0, width_x_mm: 80, width_y_mm: 80, height_mm: 60, yaw_deg: 0,
+  };
+  const clamped = clampObstacleNumericPatch(box, { x_mm: 440, y_mm: -50, width_x_mm: 100, height_mm: 999, yaw_deg: 270 }, ws);
+  assert.equal(clamped.width_x_mm, 100);
+  assert.equal(clamped.height_mm, 350);
+  assert.equal(clamped.yaw_deg, 180);
+  // Half width_x = 50 -> x_mm <= 400; half width_y = 40 -> y_mm <= -140
+  assert.equal(clamped.x_mm, 400);
+  assert.equal(clamped.y_mm, -140);
+
+  const cyl = { ...box, kind: "cylinder" };
+  const cylClamped = clampObstacleNumericPatch(cyl, { width_x_mm: 120, width_y_mm: 40, x_mm: NaN }, ws);
+  assert.equal(cylClamped.width_x_mm, 120);
+  assert.equal(cylClamped.width_y_mm, 120);
+  assert.equal(cylClamped.x_mm, 200);
+});
+
+test("resolveGoDispatch enforces priority order and Korean button labels", () => {
+  const base = {
+    pausedConfirmToken: null,
+    draftPlan: null,
+    activeTask: null,
+    loopMode: "fixed_sequence",
+    macroSteps: [],
+    repeatCount: 3,
+    repeatInfinite: false,
+    autoDest: null,
+  };
+  assert.deepEqual(resolveGoDispatch(base), { kind: "none", label: "로봇 이동 실행", runnable: false });
+
+  // Priority 1: resume always wins
+  const resResume = resolveGoDispatch({
+    ...base,
+    pausedConfirmToken: "tok_p",
+    draftPlan: { ok: true, token: "tok_d", status: "clear" },
+    macroSteps: [{ action: "pick_place" }],
+  });
+  assert.equal(resResume.kind, "resume");
+  assert.equal(resResume.runnable, true);
+  assert.equal(resResume.label, "새 경로 확정 · 이어가기");
+
+  // Priority 2: explicit draft wins over queued macro steps
+  const resDraft = resolveGoDispatch({
+    ...base,
+    draftPlan: { ok: true, token: "tok_d", status: "clear" },
+    activeTask: { action: "home" },
+    macroSteps: [{ action: "pick_place" }, { action: "pick_place" }],
+  });
+  assert.equal(resDraft.kind, "draft");
+  assert.equal(resDraft.runnable, true);
+  assert.equal(resDraft.label, "홈 자세 이동 실행");
+
+  // Priority 3: auto_remaining when active tab mode is auto_remaining
+  const resAuto = resolveGoDispatch({
+    ...base,
+    loopMode: "auto_remaining",
+    autoDest: { x_mm: 200, y_mm: -200 },
+    macroSteps: [{ action: "pick_place" }],
+  });
+  assert.equal(resAuto.kind, "auto_remaining");
+  assert.equal(resAuto.runnable, true);
+  assert.equal(resAuto.label, "자동 수거 실행");
+
+  // Priority 4: fixed_sequence queue
+  const resSeq = resolveGoDispatch({
+    ...base,
+    macroSteps: [{ action: "pick_place" }, { action: "pick_place" }],
+    repeatCount: 3,
+  });
+  assert.equal(resSeq.kind, "fixed_sequence");
+  assert.equal(resSeq.runnable, true);
+  assert.equal(resSeq.label, "작업 순서 실행 (2단계 × 3회)");
+
+  const resInf = resolveGoDispatch({
+    ...base,
+    macroSteps: [{ action: "pick_place" }, { action: "pick_place" }],
+    repeatInfinite: true,
+  });
+  assert.equal(resInf.label, "작업 순서 실행 (2단계 × 무한)");
+});
+
+test("shouldStopBeforeAutoExecute gates real mode and unexpected detours", () => {
+  assert.equal(shouldStopBeforeAutoExecute({ real: false, plan: { ok: true, status: "clear" } }), false);
+  assert.equal(shouldStopBeforeAutoExecute({ real: false, plan: { ok: true, status: "detour_proposed" } }), true);
+  assert.equal(shouldStopBeforeAutoExecute({ real: true, plan: { ok: true, status: "clear" } }), true);
+  assert.equal(shouldStopBeforeAutoExecute({ real: false, plan: { ok: false, status: "blocked" } }), true);
+});
+
+test("canDeleteSelectedObstacleOnKey protects inputs, dialogs, and auto obstacles", () => {
+  const manual = { id: "m1", source: "manual" };
+  const auto = { id: "a1", source: "auto" };
+  assert.equal(canDeleteSelectedObstacleOnKey({ key: "Delete", activeTag: "BODY", isContentEditable: false, hasOpenDialog: false, selectedObstacle: manual }), true);
+  assert.equal(canDeleteSelectedObstacleOnKey({ key: "Backspace", activeTag: "BUTTON", isContentEditable: false, hasOpenDialog: false, selectedObstacle: manual }), true);
+  assert.equal(canDeleteSelectedObstacleOnKey({ key: "Backspace", activeTag: "INPUT", isContentEditable: false, hasOpenDialog: false, selectedObstacle: manual }), false);
+  assert.equal(canDeleteSelectedObstacleOnKey({ key: "Delete", activeTag: "TEXTAREA", isContentEditable: false, hasOpenDialog: false, selectedObstacle: manual }), false);
+  assert.equal(canDeleteSelectedObstacleOnKey({ key: "Delete", activeTag: "BODY", isContentEditable: false, hasOpenDialog: true, selectedObstacle: manual }), false);
+  assert.equal(canDeleteSelectedObstacleOnKey({ key: "Delete", activeTag: "BODY", isContentEditable: false, hasOpenDialog: false, selectedObstacle: auto }), false);
+  assert.equal(canDeleteSelectedObstacleOnKey({ key: "Escape", activeTag: "BODY", isContentEditable: false, hasOpenDialog: false, selectedObstacle: manual }), false);
 });
