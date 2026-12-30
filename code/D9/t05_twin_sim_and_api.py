@@ -1894,5 +1894,208 @@ class TestTwinApiAndRunner(unittest.TestCase):
                 app.close()
 
 
+class TestJogAndIkReachApi(unittest.TestCase):
+    def _import_app(self):
+        import importlib
+
+        return importlib.import_module("9_app")
+
+    def test_twin_includes_ik_reach_map_and_flange_pose(self) -> None:
+        d9 = self._import_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_temp_root(tmp)
+            app = d9.App(root, real=False)
+            try:
+                snap = app.sim.snapshot()
+                self.assertEqual(
+                    set(snap.keys()),
+                    {
+                        "current_joints", "current_pose", "gripper_open", "held_object_id",
+                        "objects", "auto_obstacles", "table_z_mm", "camera",
+                    },
+                )
+                reply = app.twin({})
+                self.assertTrue(reply["ok"])
+                self.assertIn("ik_reach_map", reply)
+                rmap = reply["ik_reach_map"]
+                self.assertEqual(len(rmap["reachable"]), rmap["cols"] * rmap["rows"])
+                self.assertIn("current_flange_pose", reply)
+                self.assertEqual(len(reply["current_flange_pose"]), 6)
+                self.assertGreater(reply["tool_offset_mm"], 0.0)
+                st = app.twin_run_status({})
+                self.assertIn("current_flange_pose", st)
+                self.assertEqual(len(st["current_flange_pose"]), 6)
+            finally:
+                app.close()
+
+    def test_sim_jog_flange_delta_and_absolute_updates_sim(self) -> None:
+        import numpy as np
+        import twin_planner as tp
+
+        d9 = self._import_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_temp_root(tmp)
+            app = d9.App(root, real=False)
+            try:
+                # Move sim to an interior reachable pose first
+                rv, rio, _, _, pe = tp._load_deps(CODE_ROOT)
+                dh = rv.load_dh()
+                to_flange, _ = pe._flange_from_tip(rv, dh, False, app.sim.limits)
+                start_pose = rio.Pose(180.0, -260.0, 140.0, app.sim.limits.tool_rotation_deg)
+                q0 = rv.solve(dh, np.asarray(app.sim.limits.home_joints_deg, dtype=float), rv.pose_matrix(rv.pose6(start_pose)) @ to_flange)
+                self.assertIsNotNone(q0)
+                app.sim.set_live_joints(q0.tolist())
+                before_flange = app.sim.flange_pose_from_joints(q0.tolist())
+
+                res = app.twin_jog({"mode": "flange", "delta": {"axis": "x", "step": 20.0}})
+                self.assertTrue(res["ok"], res)
+                self.assertTrue(res["applied"])
+                self.assertGreaterEqual(len(res["path_joints"]), 2)
+                self.assertAlmostEqual(res["current_flange_pose"][0], before_flange[0] + 20.0, delta=0.5)
+
+                abs_target = list(res["current_flange_pose"])
+                abs_target[1] += 15.0
+                res2 = app.twin_jog({"mode": "flange", "target": abs_target})
+                self.assertTrue(res2["ok"], res2)
+                self.assertAlmostEqual(res2["current_flange_pose"][1], abs_target[1], delta=0.5)
+            finally:
+                app.close()
+
+    def test_sim_jog_joint_and_collision_rejection(self) -> None:
+        import numpy as np
+        import twin_planner as tp
+
+        d9 = self._import_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_temp_root(tmp)
+            app = d9.App(root, real=False)
+            try:
+                rv, rio, _, _, pe = tp._load_deps(CODE_ROOT)
+                dh = rv.load_dh()
+                to_flange, _ = pe._flange_from_tip(rv, dh, False, app.sim.limits)
+                start_pose = rio.Pose(200.0, -260.0, 140.0, app.sim.limits.tool_rotation_deg)
+                q0 = rv.solve(dh, np.asarray(app.sim.limits.home_joints_deg, dtype=float), rv.pose_matrix(rv.pose6(start_pose)) @ to_flange)
+                app.sim.set_live_joints(q0.tolist())
+
+                ok_res = app.twin_jog({"mode": "joint", "delta": {"axis": "j1", "step": 3.0}})
+                self.assertTrue(ok_res["ok"], ok_res)
+                self.assertAlmostEqual(ok_res["current_joints"][0], float(q0[0]) + 3.0, delta=0.1)
+
+                # Dip below table z_min_mm -> rejected and joints unchanged
+                low_pose = rio.Pose(200.0, -260.0, -5.0, app.sim.limits.tool_rotation_deg)
+                q_low = rv.solve(dh, np.asarray(ok_res["current_joints"], dtype=float), rv.pose_matrix(rv.pose6(low_pose)) @ to_flange)
+                before_q = list(app.sim.snapshot()["current_joints"])
+                bad_res = app.twin_jog({"mode": "joint", "target": q_low.tolist()})
+                self.assertFalse(bad_res["ok"])
+                self.assertEqual(app.sim.snapshot()["current_joints"], before_q)
+            finally:
+                app.close()
+
+    def test_sim_jog_gripper_open_close(self) -> None:
+        d9 = self._import_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_temp_root(tmp)
+            app = d9.App(root, real=False)
+            try:
+                r1 = app.twin_jog({"mode": "gripper", "action": "close"})
+                self.assertTrue(r1["ok"], r1)
+                self.assertFalse(r1["gripper_open"])
+                self.assertFalse(app.sim.snapshot()["gripper_open"])
+
+                r2 = app.twin_jog({"mode": "gripper", "action": "open"})
+                self.assertTrue(r2["ok"], r2)
+                self.assertTrue(r2["gripper_open"])
+                self.assertTrue(app.sim.snapshot()["gripper_open"])
+            finally:
+                app.close()
+
+    def test_real_jog_never_moves_hardware_and_resolves_delta_from_live_read(self) -> None:
+        from unittest.mock import MagicMock, patch
+        import numpy as np
+        import twin_planner as tp
+
+        d9 = self._import_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_temp_root(tmp)
+            app = d9.App(root, real=False)
+            try:
+                app.real = True
+                app.sim = None
+                limits = _load_limits()
+                rv, rio, _, _, pe = tp._load_deps(CODE_ROOT)
+                dh = rv.load_dh()
+                to_flange, _ = pe._flange_from_tip(rv, dh, True, limits)
+                live_tip = rio.Pose(200.0, -240.0, 140.0, limits.tool_rotation_deg)
+                live_q = rv.solve(dh, np.asarray(limits.home_joints_deg, dtype=float), rv.pose_matrix(rv.pose6(live_tip)) @ to_flange)
+                live_flange_vals = tp.flange_pose_from_joints(CODE_ROOT, live_q.tolist())
+                live_flange = rio.Pose(live_flange_vals[0], live_flange_vals[1], live_flange_vals[2], tuple(live_flange_vals[3:6]))
+
+                fake_rio = MagicMock(wraps=rio)
+                fake_rio.read_now = MagicMock(return_value=(live_flange, tuple(live_q.tolist())))
+                fake_rio.start_move = MagicMock(side_effect=AssertionError("real jog must never move hardware"))
+
+                with patch.object(app, "_robot", return_value=(fake_rio, limits)):
+                    with self.assertRaises(d9.Reply) as ctx:
+                        app.twin_jog({"mode": "gripper", "action": "close"})
+                    self.assertEqual(ctx.exception.status, 400)
+
+                    res = app.twin_jog({"mode": "flange", "delta": {"axis": "x", "step": 10.0}})
+                    self.assertTrue(res["ok"], res)
+                    self.assertTrue(res["requires_confirm"])
+                    self.assertIn("plan", res)
+                    self.assertTrue(res["plan"]["ok"])
+                    self.assertTrue(bool(res["plan"]["token"]))
+                    end_wp = res["plan"]["safe_path"][-1]
+                    self.assertAlmostEqual(end_wp["x_mm"], live_tip.x_mm + 10.0, delta=1.0)
+                    fake_rio.start_move.assert_not_called()
+            finally:
+                app.close()
+
+    def test_real_twin_nonblocking_watch_pose(self) -> None:
+        from unittest.mock import MagicMock, patch
+        import numpy as np
+        import twin_planner as tp
+
+        d9 = self._import_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            import shutil
+
+            root = _make_temp_root(tmp)
+            shutil.copy2(CODE_ROOT / "D6" / "2_to_base.py", root / "D6" / "2_to_base.py")
+            app = d9.App(root, real=False)
+            try:
+                app.real = True
+                app.sim = None
+                limits = _load_limits()
+                rv, rio, _, _, pe = tp._load_deps(CODE_ROOT)
+                dh = rv.load_dh()
+                to_flange, _ = pe._flange_from_tip(rv, dh, True, limits)
+                live_tip = rio.Pose(210.0, -250.0, 150.0, limits.tool_rotation_deg)
+                live_q = rv.solve(dh, np.asarray(limits.home_joints_deg, dtype=float), rv.pose_matrix(rv.pose6(live_tip)) @ to_flange)
+
+                # With watch=None, GET /api/twin never opens a socket and still returns ik_reach_map + current_flange_pose
+                with patch.object(app, "_robot", return_value=(rio, limits)):
+                    r_no_watch = app.twin({})
+                    self.assertTrue(r_no_watch["ok"])
+                    self.assertIn("ik_reach_map", r_no_watch)
+                    self.assertEqual(len(r_no_watch["current_flange_pose"]), 6)
+
+                    # With watch present, non-blockingly reads live joints/flange pose
+                    joint_payload = dict(zip(rio.JOINT_NAMES, [float(v) for v in live_q]))
+                    fake_watch = MagicMock()
+                    fake_watch.status = MagicMock(side_effect=lambda key: (
+                        joint_payload if "joint" in key else {}
+                    ))
+                    app.watch = fake_watch
+                    r_watch = app.twin({})
+                    self.assertTrue(r_watch["ok"])
+                    self.assertAlmostEqual(r_watch["current_joints"][0], float(live_q[0]), delta=0.1)
+                    expected_flange = tp.flange_pose_from_joints(CODE_ROOT, live_q.tolist())
+                    self.assertAlmostEqual(r_watch["current_flange_pose"][0], expected_flange[0], delta=0.2)
+                    app.watch = None
+            finally:
+                app.close()
+
+
 if __name__ == "__main__":
     unittest.main()

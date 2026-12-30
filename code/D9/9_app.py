@@ -343,7 +343,8 @@ class TwinRunner:
 
     def status(self) -> dict:
         with self._cond:
-            return {
+            cur_joints = list(self._current_joints) if self._current_joints is not None else None
+            out = {
                 "ok": True,
                 "state": self._state,
                 "stop_requested": self._stop_requested,
@@ -353,13 +354,27 @@ class TwinRunner:
                 "step_index": self._step_index,
                 "step_total": self._step_total,
                 "waypoint_index": self._waypoint_index,
-                "current_joints": list(self._current_joints) if self._current_joints is not None else None,
+                "current_joints": cur_joints,
+                "current_flange_pose": None,
                 "held_object_id": self._held_object_id,
                 "held_carry_dz_mm": self._held_carry_dz_mm,
                 "pending_confirm": copy.deepcopy(self._pending_confirm) if self._pending_confirm is not None else None,
                 "message": self._message,
                 "error": self._error,
             }
+        flange_joints = cur_joints
+        if flange_joints is None and not self.app.real and self.app.sim is not None:
+            flange_joints = list(self.app.sim.snapshot()["current_joints"])
+        if flange_joints is not None:
+            try:
+                out["current_flange_pose"] = (
+                    self.app.sim.flange_pose_from_joints(flange_joints)
+                    if (not self.app.real and self.app.sim is not None)
+                    else _twin_planner_mod().flange_pose_from_joints(self.app.root, flange_joints)
+                )
+            except Exception:
+                out["current_flange_pose"] = None
+        return out
 
     def clear_held_state(self) -> None:
         with self._cond:
@@ -1499,6 +1514,59 @@ class App:
             "capture_needs_enter": self.real and self.finder is None,
         }
 
+    def _watch_live_joints_nonblocking(self, robot_io) -> list[float] | None:
+        """이미 연결된 STATUS_PORT(self.watch)에서 블로킹 없이 최신 관절값을 읽는다."""
+        with self.watch_lock:
+            watch = self.watch
+        if watch is None:
+            return None
+        try:
+            latest = getattr(watch, "_latest", None)
+            lock = getattr(watch, "_lock", None)
+            if isinstance(latest, dict) and lock is not None:
+                with lock:
+                    item = latest.get("motion/joint/position")
+                if item is None or time.monotonic() - float(item[0]) > float(getattr(robot_io, "STATUS_STALE_S", 1.0)):
+                    return None
+                raw = item[1]
+            else:
+                raw = watch.status("motion/joint/position")
+            if isinstance(raw, dict):
+                names = getattr(robot_io, "JOINT_NAMES", ("base", "shoulder", "elbow", "wrist1", "wrist2", "wrist3"))
+                if all(k in raw for k in names):
+                    return [float(raw[k]) for k in names]
+                pos = raw.get("position")
+                if isinstance(pos, (list, tuple)) and len(pos) == 6:
+                    return [float(v) for v in pos]
+        except Exception:
+            return None
+        return None
+
+    def _safe_ik_reach_map(self, limits, table_z_mm: float) -> dict | None:
+        try:
+            return _twin_planner_mod().compute_ik_reach_map(self.root, limits, table_z_mm=table_z_mm, step_mm=15.0)
+        except Exception:
+            return None
+
+    def _safe_flange_pose(self, joints_deg: list[float] | tuple[float, ...] | None, fallback_home=None) -> list[float] | None:
+        if joints_deg is not None and len(joints_deg) == 6:
+            try:
+                if not self.real and self.sim is not None:
+                    return self.sim.flange_pose_from_joints(joints_deg)
+                return _twin_planner_mod().flange_pose_from_joints(self.root, joints_deg)
+            except Exception:
+                pass
+        if fallback_home is not None:
+            return [
+                round(float(fallback_home.x_mm), 2) + 0.0,
+                round(float(fallback_home.y_mm), 2) + 0.0,
+                round(float(fallback_home.z_mm), 2) + 0.0,
+                round(float(fallback_home.rotation_deg[0]), 2) + 0.0,
+                round(float(fallback_home.rotation_deg[1]), 2) + 0.0,
+                round(float(fallback_home.rotation_deg[2]), 2) + 0.0,
+            ]
+        return None
+
     def link(self, _body: dict) -> dict:
         if not self.real:
             gripper = "open" if self.sim.snapshot()["gripper_open"] else "closed"
@@ -1860,6 +1928,8 @@ class App:
                 auto_obs = [dict(o) for o in (self._auto_obstacles or snap["auto_obstacles"])]
                 arm_warn = self._arm_in_view_warning
             obstacles = self._combined_obstacles(auto_override=auto_obs)
+            table_z = float(snap["table_z_mm"])
+            cur_joints = list(snap["current_joints"])
             return {
                 "ok": True,
                 "real": False,
@@ -1868,8 +1938,11 @@ class App:
                 "box": [list(axis) for axis in limits.workspace_mm],
                 "home": list(snap["current_pose"]) if h is None else [h.x_mm, h.y_mm, h.z_mm, *h.rotation_deg],
                 "home_joints": home_joints,
-                "current_joints": list(snap["current_joints"]),
+                "current_joints": cur_joints,
                 "current_pose": list(snap["current_pose"]),
+                "current_flange_pose": self._safe_flange_pose(cur_joints, h),
+                "tool_offset_mm": round(float(limits.tool_offset_mm), 2) + 0.0,
+                "ik_reach_map": self._safe_ik_reach_map(limits, table_z),
                 "gripper_open": bool(snap["gripper_open"]),
                 "held_object_id": snap["held_object_id"],
                 "path_joints": [],
@@ -1879,7 +1952,7 @@ class App:
                 "objects": [dict(o) for o in snap["objects"]],
                 "obstacles": obstacles,
                 "macros": macros,
-                "table_z_mm": float(snap["table_z_mm"]),
+                "table_z_mm": table_z,
                 "arm_in_view_warning": arm_warn,
                 "base_target": None,
                 "photo_fill": None,
@@ -1951,7 +2024,24 @@ class App:
         with self.twin_state_lock:
             table_z = float(self._table_z_mm)
             arm_warn = self._arm_in_view_warning
-        cur_joints = run_status.get("current_joints") if run_status.get("current_joints") is not None else home_joints
+        watch_joints = None if self.twin_runner.is_active() else self._watch_live_joints_nonblocking(robot_io)
+        cur_joints = (
+            run_status.get("current_joints")
+            if run_status.get("current_joints") is not None
+            else (watch_joints if watch_joints is not None else home_joints)
+        )
+        cur_flange = self._safe_flange_pose(cur_joints, h)
+        if cur_flange is not None and watch_joints is not None:
+            flange_p = robot_io.Pose(cur_flange[0], cur_flange[1], cur_flange[2], tuple(cur_flange[3:6]))
+            tip_live = robot_io.to_tip(limits, flange_p)
+            tip_home = [
+                round(float(tip_live.x_mm), 2) + 0.0,
+                round(float(tip_live.y_mm), 2) + 0.0,
+                round(float(tip_live.z_mm), 2) + 0.0,
+                round(float(tip_live.rotation_deg[0]), 2) + 0.0,
+                round(float(tip_live.rotation_deg[1]), 2) + 0.0,
+                round(float(tip_live.rotation_deg[2]), 2) + 0.0,
+            ]
         return {
             "ok": True,
             "real": True,
@@ -1962,6 +2052,9 @@ class App:
             "home_joints": home_joints,
             "current_joints": cur_joints,
             "current_pose": tip_home,
+            "current_flange_pose": cur_flange,
+            "tool_offset_mm": round(float(limits.tool_offset_mm), 2) + 0.0,
+            "ik_reach_map": self._safe_ik_reach_map(limits, table_z),
             "gripper_open": run_status.get("held_object_id") is None,
             "held_object_id": run_status.get("held_object_id"),
             "path_joints": path_joints,
@@ -2234,6 +2327,201 @@ class App:
             raise Reply(str(exc), 400) from None
         return {"ok": True, "macros": items}
 
+    def twin_jog(self, body: dict) -> dict:
+        """로봇 탭의 플랜지/관절 수치·조그 이동과 시뮬 그리퍼 개폐를 처리한다."""
+        if self.twin_runner.is_active():
+            raise Reply(BUSY, 409)
+        mode = str(body.get("mode") or "").strip().lower()
+        if mode not in ("flange", "joint", "gripper"):
+            raise Reply(f"지원하지 않는 조그 모드입니다: {mode}", 400)
+
+        if mode == "gripper":
+            if self.real:
+                raise Reply("실제 장비에서는 펜던트 또는 확인된 이동 경로를 통해서만 그리퍼를 조작할 수 있습니다.", 400)
+            action = str(body.get("action") or "").strip().lower()
+            if action not in ("open", "close"):
+                raise Reply("그리퍼 동작은 open 또는 close여야 합니다.", 400)
+            with self.twin_state_lock:
+                snap = self.sim.snapshot()
+                auto_obs = [dict(o) for o in (self._auto_obstacles or snap["auto_obstacles"])]
+                all_obs = self._combined_obstacles_unlocked(auto_override=auto_obs)
+            new_snap = self.sim.set_gripper_state(action, all_obstacles=all_obs)
+            with self.twin_state_lock:
+                self._twin_objects_cache = [dict(o) for o in new_snap["objects"]]
+                self._invalidate_vault_and_bump_epoch_unlocked()
+            cur_joints = list(new_snap["current_joints"])
+            return {
+                "ok": True,
+                "applied": True,
+                "mode": "gripper",
+                "path_joints": [],
+                "current_joints": cur_joints,
+                "current_pose": list(new_snap["current_pose"]),
+                "current_flange_pose": self.sim.flange_pose_from_joints(cur_joints),
+                "gripper_open": bool(new_snap["gripper_open"]),
+                "held_object_id": new_snap["held_object_id"],
+                "objects": [dict(o) for o in new_snap["objects"]],
+            }
+
+        planner = _twin_planner_mod()
+        rv, rio, _gc, _gio, pe = planner._load_deps(self.root)
+        dh = rv.load_dh()
+
+        if not self.real:
+            snap = self.sim.snapshot()
+            limits = self.sim.limits
+            p = snap["current_pose"]
+            cur_pose = rio.Pose(p[0], p[1], p[2], (p[3], p[4], p[5]))
+            cur_joints = list(snap["current_joints"])
+            cur_flange = self.sim.flange_pose_from_joints(cur_joints)
+            objects = [dict(o) for o in snap["objects"]]
+            held_obj = next((o for o in objects if o["id"] == snap["held_object_id"]), None)
+            if held_obj is not None:
+                held_obj = {**held_obj, "grip_depth_mm": self.sim.held_carry_dz_mm()}
+            with self.twin_state_lock:
+                auto_obs = [dict(o) for o in (self._auto_obstacles or snap["auto_obstacles"])]
+                obstacles = self._combined_obstacles_unlocked(auto_override=auto_obs)
+                plan_epoch = self._scene_epoch
+            table_z = float(snap["table_z_mm"])
+        else:
+            robot_io, limits = self._robot()
+            flange_pose, joints = robot_io.read_now(True, limits)
+            cur_pose = robot_io.to_tip(limits, flange_pose)
+            cur_joints = [float(j) for j in joints]
+            cur_flange = [
+                float(flange_pose.x_mm), float(flange_pose.y_mm), float(flange_pose.z_mm),
+                float(flange_pose.rotation_deg[0]), float(flange_pose.rotation_deg[1]), float(flange_pose.rotation_deg[2]),
+            ]
+            held_obj = None
+            with self.twin_state_lock:
+                objects = [dict(o) for o in self._twin_objects_cache]
+                table_z = float(self._table_z_mm)
+                obstacles = self._combined_obstacles_unlocked()
+                plan_epoch = self._scene_epoch
+
+        # Resolve delta against live server state OR use explicit target
+        delta = body.get("delta")
+        if isinstance(delta, dict):
+            axis = str(delta.get("axis") or "").strip().lower()
+            try:
+                step = float(delta.get("step"))
+            except (TypeError, ValueError):
+                raise Reply("조그 이동 크기가 올바르지 않습니다.", 400) from None
+            if not math.isfinite(step):
+                raise Reply("조그 이동 크기가 유한한 숫자가 아닙니다.", 400)
+            if mode == "flange":
+                axis_map = {"x": 0, "y": 1, "z": 2, "rx": 3, "ry": 4, "rz": 5}
+                if axis not in axis_map:
+                    raise Reply(f"지원하지 않는 직교 축입니다: {axis}", 400)
+                target = list(cur_flange)
+                target[axis_map[axis]] += step
+            else:
+                joint_map = {f"j{i + 1}": i for i in range(6)}
+                if axis not in joint_map:
+                    raise Reply(f"지원하지 않는 관절 축입니다: {axis}", 400)
+                target = list(cur_joints)
+                target[joint_map[axis]] += step
+        else:
+            raw_target = body.get("target")
+            if not isinstance(raw_target, list) or len(raw_target) != 6:
+                raise Reply("target(숫자 6개) 또는 delta({axis, step})가 필요합니다.", 400)
+            try:
+                target = [float(v) for v in raw_target]
+            except (TypeError, ValueError):
+                raise Reply("목표 좌표/관절값이 올바르지 않습니다.", 400) from None
+            if not all(math.isfinite(v) for v in target):
+                raise Reply("목표 값에 유한하지 않은 숫자가 있습니다.", 400)
+
+        gripper = self._gripper_shape_safe(limits)
+
+        if not self.real:
+            res = planner.plan_jog(
+                mode,
+                target,
+                root=self.root,
+                limits=limits,
+                gripper=gripper,
+                current_pose=cur_pose,
+                current_joints=cur_joints,
+                objects=objects,
+                obstacles=obstacles,
+                table_z_mm=table_z,
+                held_obj=held_obj,
+            )
+            if not res["ok"]:
+                return {
+                    "ok": False,
+                    "applied": False,
+                    "mode": mode,
+                    "collision": bool(res.get("collision")),
+                    "colliding_obstacles": list(res.get("colliding_obstacles") or []),
+                    "collision_point": res.get("collision_point"),
+                    "reason": res.get("reason") or "이동할 수 없는 위치입니다.",
+                }
+            new_snap = self.sim.set_live_joints(res["end_joints"])
+            with self.twin_state_lock:
+                self._twin_objects_cache = [dict(o) for o in new_snap["objects"]]
+                self._invalidate_vault_and_bump_epoch_unlocked()
+            end_joints = list(new_snap["current_joints"])
+            return {
+                "ok": True,
+                "applied": True,
+                "mode": mode,
+                "path_joints": res["path_joints"],
+                "current_joints": end_joints,
+                "current_pose": list(new_snap["current_pose"]),
+                "current_flange_pose": self.sim.flange_pose_from_joints(end_joints),
+                "gripper_open": bool(new_snap["gripper_open"]),
+                "held_object_id": new_snap["held_object_id"],
+                "objects": [dict(o) for o in new_snap["objects"]],
+            }
+
+        # real mode: NEVER move immediately — plan a safe direct_move token for preview & confirmation
+        to_flange, _ = pe._flange_from_tip(rv, dh, not limits.practice, limits)
+        to_flange_inv = np.linalg.inv(to_flange)
+        if mode == "flange":
+            tip_xyz_rot = rv.matrix_pose(rv.pose_matrix(target) @ to_flange_inv)
+        else:
+            if any(abs(v) > 360.0 for v in target):
+                return {"ok": False, "requires_confirm": True, "reason": "관절 각도는 -360° ~ +360° 범위여야 합니다."}
+            tip_xyz_rot = rv.matrix_pose(rv.link_frames(dh, target)[6] @ to_flange_inv)
+        plan_req = {
+            "action": "direct_move",
+            "target": {
+                "x_mm": round(float(tip_xyz_rot[0]), 2),
+                "y_mm": round(float(tip_xyz_rot[1]), 2),
+                "z_mm": round(float(tip_xyz_rot[2]), 2),
+                "rx_deg": round(float(tip_xyz_rot[3]), 2),
+                "ry_deg": round(float(tip_xyz_rot[4]), 2),
+                "rz_deg": round(float(tip_xyz_rot[5]), 2),
+            },
+            "via_points": [],
+        }
+        plan = planner.plan_request(
+            plan_req,
+            root=self.root,
+            limits=limits,
+            gripper=gripper,
+            current_pose=cur_pose,
+            current_joints=cur_joints,
+            objects=objects,
+            obstacles=obstacles,
+            table_z_mm=table_z,
+            vault=self.vault,
+        )
+        if plan.get("token") and not self._bind_or_reject_token(plan["token"], plan_epoch):
+            raise Reply("계획 중 장애물이나 장면이 변경되었습니다. 다시 시도하세요.", 409)
+        return {
+            "ok": bool(plan.get("ok")),
+            "applied": False,
+            "requires_confirm": True,
+            "mode": mode,
+            "plan": plan,
+            "current_joints": cur_joints,
+            "current_flange_pose": [round(float(v), 2) + 0.0 for v in cur_flange],
+            "reason": plan.get("reason", ""),
+        }
+
     def twin_sim_reset(self, _body: dict) -> dict:
         if self.real:
             raise Reply("실제 장비 모드에서는 시뮬레이션을 초기화할 수 없습니다.", 400)
@@ -2256,6 +2544,7 @@ class App:
             "table_z_mm": float(snap["table_z_mm"]),
             "current_joints": list(snap["current_joints"]),
             "current_pose": list(snap["current_pose"]),
+            "current_flange_pose": self.sim.flange_pose_from_joints(snap["current_joints"]),
         }
 
     def _target_box(self, objects: list[dict], target: dict | None, k: dict, t: np.ndarray, mask: np.ndarray | None) -> dict | None:
@@ -2346,6 +2635,7 @@ POST_ROUTES = {
     "/api/twin/resume": App.twin_resume,
     "/api/twin/stop": App.twin_stop,
     "/api/twin/macros": App.twin_macros,
+    "/api/twin/jog": App.twin_jog,
     "/api/twin/sim/reset": App.twin_sim_reset,
 }
 UNLOCKED_POST_ROUTES = frozenset({"/api/twin/stop", "/api/twin/resume", "/api/twin/plan"})

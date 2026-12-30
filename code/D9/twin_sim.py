@@ -327,6 +327,30 @@ class SimWorld:
             positions.append((float(p[0]), float(p[1]), float(p[2])))
         return positions
 
+    def flange_pose_from_joints(self, joints_deg: list[float] | tuple[float, ...]) -> list[float]:
+        flange_mat = self._rv.link_frames(self._dh, joints_deg)[6]
+        return [round(float(v), 2) + 0.0 for v in self._rv.matrix_pose(flange_mat)]
+
+    def set_gripper_state(self, action: str, *, all_obstacles: list[dict] | None = None) -> dict:
+        norm = str(action or "").strip().lower()
+        if norm not in ("open", "close"):
+            raise ValueError(f"지원하지 않는 그리퍼 동작입니다: {action}")
+        with self._lock:
+            pose = list(self._current_pose)
+            joints = list(self._current_joints)
+        wp = {
+            "name": f"그리퍼 {norm}",
+            "x_mm": pose[0],
+            "y_mm": pose[1],
+            "z_mm": pose[2],
+            "rx_deg": pose[3],
+            "ry_deg": pose[4],
+            "rz_deg": pose[5],
+            "gripper_action": norm,
+        }
+        self.apply_waypoint(wp, joints, all_obstacles=all_obstacles)
+        return self.snapshot()
+
     def apply_waypoint(
         self,
         wp: dict,
