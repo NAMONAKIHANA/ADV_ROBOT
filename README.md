@@ -1,130 +1,112 @@
 # ADV_ROBOT
 
-Using Mech_Mind & HCR3A
+Mech-Eye 3D 카메라와 HCR-3A 로봇으로 물체를 찾아 옮기는 앱과 디지털 트윈.
 
-[비전AI 로봇실습 코드](https://github.com/NAMONAKIHANA/vision-ai-robot-lab)를 바탕으로 시작했다. 아래는 원래 실습 안내다.
+[비전AI 로봇실습 코드](https://github.com/NAMONAKIHANA/vision-ai-robot-lab)를 바탕으로 시작했다. 날짜별(D1~D9) 실습 안내와 코드는 그 저장소에 있다.
 
----
+기획안: [Google Docs](https://docs.google.com/document/d/1H02CnYk0XwdiUjPXw7Y5OmtYAf03TOpq2Jo5P2d8h8k/edit?tab=t.3i0pdj3m6iff)
 
-# 비전AI 로봇실습 · 실습 코드
+## 실행
 
-날마다 쓸 코드와 실습 안내가 `code/D1`~`code/D9` 폴더에 있다.
-강사의 지시에 따라 README.md를 읽으며 실습한다.
+```bash
+uv sync
+cd code
+uv run python app.py sim
+uv run python app.py real
+```
+
+`sim`은 장비 없이 시뮬레이션으로, `real`은 실제 카메라와 로봇으로 연다. 기본 주소는 `http://127.0.0.1:8765/`이고 `--port`로 바꾼다. 이 PC에서만 열리고, 끝낼 때는 터미널에서 Ctrl+C를 누른다.
+
+## 물체 옮기기 (작업자 화면)
+
+물체와 놓을 위치를 직접 고른다. `sim`과 `real`에서 같은 순서다.
+
+1. 「장면 촬영」을 누른다. 다시 촬영하면 전에 고른 물체와 경로는 지워진다.
+2. 3D 화면에서 옮길 물체를 클릭한다.
+3. 놓을 곳을 클릭한다. 작업대 바닥과 장애물 윗면을 고를 수 있다.
+4. 경로와 충돌 안내를 확인한다.
+5. 비상정지 확인란에 표시하고 「경로 확정」을 누른다.
+
+**놓는 위치 저장:** 놓을 곳을 고른 뒤 「놓는 위치」 카드에 이름을 적고 「위치 저장」을 누른다. 다음부터는 물체를 고르고 저장한 위치의 「여기에 놓기」를 누른다. 저장한 위치는 `captures/saved_places.json`에 남는다. 장애물 위에 저장한 위치는 그 장애물이 없으면 쓸 수 없다.
+
+**정밀 격자:** 위쪽 「정밀 격자」 버튼으로 켜고 끈다. 켜면 5 mm 간격 격자(굵은 선은 50 mm)가 보이고, 클릭하거나 끄는 위치가 5 mm 단위로 맞춰진다.
+
+**직접 이동:** 목표 위치를 클릭하고 4방향 화살표를 끌어 조절한다. 화살표는 지금 보는 화면 방향으로 움직이므로, 높이는 「전체 보기」처럼 비스듬히 보는 시점에서 조절한다.
+
+## 물체 옮기기 (엔지니어 화면, 실제 장비)
+
+놓을 곳은 `config/place.json`에 물체 종류마다 정해 둔 자리를 쓴다. 작업자 화면에서 저장한 위치는 쓰지 않는다.
 
 
-| 날 | 폴더 | 오늘 하는 일 |
-|---|---|---|
-| D1 | [code/D1](code/D1/README.md) | 실습 장비 구성, depth map 저장과 읽기, 노이즈 재기, 노출과 표면 평활화를 코드로 바꾸기, 중앙값 필터와 SOR, ROR 점군 필터로 노이즈 줄이기 |
-| D2 | [code/D2](code/D2/README.md) | 바닥을 빼고 물체 찾기 |
-| D3 | [code/D3](code/D3/README.md) | 라벨링 |
-| D4 | [code/D4](code/D4/README.md) | 전이학습(이미 학습된 검출 모델을 우리 물체 사진으로 다시 학습) |
-| D5 | [code/D5](code/D5/README.md) | 1단계: 검출하고 목표 물체 고르기 |
-| D6 | [code/D6](code/D6/README.md) | 2단계: 카메라 좌표를 로봇 좌표로 바꾸기 |
-| D7 | [code/D7](code/D7/README.md) | 3단계: 모션 |
-| D8 | [code/D8](code/D8/README.md) | 4단계: 그리퍼 통합 |
-| D9 | [code/D9](code/D9/README.md) | 통합 시연 |
+1. 펜던트에서 브리지 스크립트 `robot/robot_bridge/hcr_bridge.script`를 실행한다. 스크립트의 `PC_IP`는 이 PC의 IP여야 한다.
+2. 「준비 점검」에 실패가 없는지 본다. 실패가 있으면 항목에 나온 방법으로 고친다. 경고는 진행할 수 있다.
+3. 로봇이 촬영 대기 자세(홈)인지 본다.
+4. 「촬영」을 누르고 검출한 물체, 경로, 놓을 곳을 확인한다.
+5. 비상정지 버튼 옆에 사람이 있고 로봇 주변이 비었는지 확인한 뒤 「동작」을 누른다.
+6. 다음 물체를 옮기기 전에 놓은 물체를 치우고 「놓을 곳 비우기」를 누른다.
 
-## 틀린 검출 줄이기: 다시 찍고 다시 학습 (D4 이후)
+**안전:** 급하게 멈출 때는 화면이 아니라 펜던트 비상정지를 누른다. 앱은 그리퍼가 물체를 실제로 잡았는지 확인하지 않으므로 눈으로 본다.
 
-D4 평가에서 찾은 틀린 검출(오검출, 미검출, 오분류)을 줄일 때 아래 순서를 반복한다. 틀린 종류마다 무엇을 할지와 주의할 점은 [D4 README 「틀린 검출 줄이기」](code/D4/README.md#틀린-검출-줄이기-다시-찍기-라벨-고치기-다시-학습-시간표-밖)에 있다.
+## 보정과 설정
 
-| 상황 | 할 단계 |
+`code`에서 `uv run python tools/setup_tools.py <도구>`로 실행한다.
+
+| 도구 | 하는 일 |
 |---|---|
-| 사진을 더 찍는다 (오검출이나 미검출, 헷갈리는 짝) | 0, 1\~4, 5\~7 순서로 전부 |
-| 라벨만 틀렸다 (review 그림에 다른 물체가 섞임) | 0, 4, 5\~7 순서로 (찍기, 자르기, 라벨 붙이기 건너뜀) |
-| SCORE_MIN만 바꾼다 | `detector.py`를 고치고 `python 3_evaluate.py`만 (다시 학습 없음) |
+| `robot` | 지금 로봇 자세를 홈으로 저장하고 카메라 위치를 계산한다. 로봇은 움직이지 않는다 |
+| `intrinsics` | 카메라 내부값을 읽는다 |
+| `floor` | 홈에서 빈 작업대 depth를 찍는다 |
+| `handeye` | 손-눈 보정 |
+| `place` | 놓을 곳을 저장한다 |
+| `move`, `offset` | 위치 오차를 재고 보정값을 만든다. **`move real`은 실제 로봇을 움직인다** |
 
-**0. 지난 결과 보관** (`code/D4`). 두 번째부터는 `_v1`을 `_v2`, `_v3`으로 바꾼다. `error_cases.csv`는 이미 있으면 새로 쓰지 않으므로 이름을 꼭 바꾼다.
+카메라는 손목에 있지만 6번 축을 따라 돌지 않는다. 홈을 바꾸면 카메라 위치(`T_base_cam.json`)도 다시 계산하고, 빈 작업대 depth와 물체 사진도 다시 찍어야 한다.
 
-```bash
-cp model.pt model_v1.pt
-mv results results_v1
-mv error_cases.csv error_cases_v1.csv
-```
+## 폴더 구조 (`code`)
 
-**1\~4. 더 찍고 라벨 붙이기** (`code/D3`). 로봇은 홈 포즈에 두고, 카메라와 작업대는 처음 찍을 때 그대로 둔다(빈 작업대 사진을 처음 것으로 쓴다). 촬영은 조에서 노트북 한 대로만 한다.
+| 폴더 | 내용 |
+|---|---|
+| `app.py`, `app/` | 앱 실행 파일과 화면 |
+| `camera/` | 촬영과 검출: `dice_pick.py`, `find_cylinder.py`(크기로 원통·주사위 찾기), `2_run_all.py`(단계 목록) |
+| `robot/` | 로봇 연결, 좌표, 동작: `robot_io.py`, `robot_view.py`, `gripper_tools.py`(그리퍼), `pick_engine.py`(집어서 놓기), `2_to_base.py`, `2_move_path.py`, `robot_model/`, `robot_bridge/`(로봇 쪽 프로그램) |
+| `twin/` | 디지털 트윈: `twin_sim.py`, `twin_planner.py`, `twin_obstacles.py` |
+| `tools/` | `setup_tools.py`(보정과 설정. 인자 없이 실행하면 도구 목록이 나온다), `readiness.py`(준비 점검) |
+| `config/` | 장비 설정과 보정 값 |
+| `captures/` | 촬영 사진과 검출 결과 |
+| `logs/` | 실행 기록 |
+| `docs/` | 성능 검토 문서와 앱 화면 그림 |
+| `tests/` | 테스트 |
 
-```bash
-python 1_capture_shots.py    # Enter = 한 장(약 7초, 손 빼기), q = 끝. 번호는 이어서 붙는다
-python 2_crop_blobs.py       # 새 사진만 자른다
-python 3_label_blobs.py      # 숫자 = 클래스, x = 제외, z = 되돌리기. 남은 contour부터 이어 한다
-python 4_review_labels.py    # review 그림에 섞인 npz는 맞는 labels 폴더로 옮기고 다시 실행
-```
+`robot.json`, `T_base_cam.json`, `place.json` 같은 장비 설정과 `captures/`, 실행 기록은 `.gitignore`에 있어 저장소에 올라가지 않는다. 새로 받은 PC에는 따로 복사하거나 보정 도구로 만든다.
 
-- `x`로 빼면 그 사진이 학습에서 통째로 빠진다.
+## 테스트
 
-**5\~7. 다시 학습하고 비교** (`code/D4`)
-
-```bash
-python 1_export_dataset.py   # D3 라벨 → 학습 파일
-python 2_train_maskrcnn.py   # model.pt를 덮어쓴다. 처음 학습만큼 걸린다
-python 3_evaluate.py         # results/summary.txt
-python 3b_per_class.py       # results/per_class.txt, error_cases.csv
-python 5_score_curve.py      # 새 모델의 SCORE_MIN
-```
-
-`results/summary.txt`, `results/per_class.txt`를 `results_v1`의 같은 파일과 비교한다. 줄이려던 틀린 종류가 줄었는지, 다른 종류가 늘지 않았는지 본다.
-
-## 필요한 것
-
-실습 노트북에는 아래가 미리 설치돼 있다. D1 아침에 설치가 아니라 확인만 한다(D1 README 「0. 준비」).
-
-- 64비트 Python 3.10 또는 3.11. Mech-Eye Python API가 3.11까지만 된다. 3.12 이상만 있으면 3.11을 따로 깔고, 안내의 `python`을 모두 `py -3.11`로 바꿔 친다(D1 README 0-1).
-- Mech-Eye SDK(카메라 제조사가 주는 프로그램 모음, Mech-Eye Viewer 포함)와 패키지 `MechEyeAPI`(2.x), `opencv-python`, `numpy`(D1 README 0-2, 0-3).
-- D4부터 GPU판 `torch`, `torchvision`(그래픽카드로 학습을 빠르게 돌리는 판). D4 실습 1에서 설치한다(D4 README).
-- Git(저장소 받기와 매일 아침 고친 내용 받기).
-
-명령은 Windows PowerShell에 친다. 안내의 명령 칸 이름이 `bash`로 보여도 PowerShell에 그대로 친다.
-
-## 처음 한 번: 저장소 받기
-
-D1 아침에 노트북마다 한 번 한다.
+장비 없이 `code`에서 실행한다.
 
 ```bash
-git clone https://github.com/nickjeong-michelo/vision-ai-robot-lab.git
-cd vision-ai-robot-lab
+uv run python -m unittest tests/t03_twin_obstacles.py tests/t04_twin_planner.py tests/t05_twin_sim_and_api.py tests/test_camera_session.py
+node --test tests/t06_twin_frontend_helpers.mjs
+uv run python tests/t01_camera_check.py
+uv run python tests/t02_motion_timing.py
+uv run python tests/t11_frame_reuse.py
+uv run --with pytest python -m pytest tests/test_dice_pick.py
 ```
 
-실습 파일은 그날 폴더 안에서 실행한다. D1이면 이어서 `cd code/D1`을 한다. 다른 폴더에서 `python 4_depth_click.py`처럼 실행하면 「can't open file … No such file or directory」가 나온다.
+## 지금 상태 (2026-12-29)
 
-## 매일 아침: 고친 내용 받기
+한 일
 
-강사가 README나 코드를 고치면 저장소에 올린다. 실습을 시작하기 전에 받는다. 빈칸을 채운 파일이 있으면 `git pull`이 「local changes would be overwritten」을 띄우고 멈춘다. 그러니 내 변경을 `git stash`로 잠시 빼 두고 받은 뒤 되돌린다.
+- 작업대를 더 넓게 찍도록 홈 자세를 바꿨다. 보이는 비율은 계산상 49%에서 73%로 는다. 옛 설정은 `code/captures/before_real_1229_165609/`에 있다.
+- `code/pick_app/`의 내용을 `code/` 바로 아래로 옮겼다.
+- README를 이 파일 하나로 합쳤다.
+- 작업자 화면에서 놓는 위치를 골라 저장하게 했다. 3D 화면의 고정된 놓을 곳 표시는 뺐다.
+- `feat/operator-digital-twin`을 합쳤다. 정밀 격자, 좌표 표시, 경로 방향 화살표가 들어왔고 원통 충돌 계산이 정확해졌다.
 
-```bash
-git stash
-git pull
-git stash pop
-```
+남은 일
 
-- `git stash`가 「Saved working directory …」를 출력했을 때만 `git stash pop`을 친다. 고친 파일이 없는 날에는 「No local changes to save」를 출력한다. 오류가 아니고, 빼 둔 것이 없으니 `git stash pop`은 치지 않는다(치면 예전에 빼 두고 남은 변경이 나온다).
-- `git stash pop`에서 충돌(conflict, 같은 줄을 나와 강사가 다르게 고쳐 Git이 합치지 못한 상태)이 나면 직접 풀지 말고 강사에게 말한다.
-- 찍은 사진과 depth(`captures/`), 학습한 모델(`*.pt`), 데이터셋(`dataset/`), 날마다 만드는 결과 파일(`labels/`, `target.json`, `robot.json`, `run_log.csv` 같은 것)은 `.gitignore`(Git이 무시할 파일 목록)에 들어 있어 저장소에 올라가지 않고 `git pull`과도 부딪히지 않는다. 조원에게 나눌 때는 강사 안내를 따른다.
-
-## 폴더 구조
-
-날마다 앞 날 폴더의 파일을 `../D3/find_objects.py`, `../D6/robot.json`처럼 읽는다. `code/` 안의 폴더 이름과 위치를 바꾸지 않는다.
-
-| 만드는 날 | 파일 | 쓰는 날 |
-|---|---|---|
-| D3 | 클래스별로 나눈 contour 사진(`labels/`) | D4 |
-| D4 | 학습한 모델 `model.pt` | D5부터(복사해서 쓴다) |
-| D5 | 목표 물체 `target.json` | D6 |
-| D6 | 로봇 좌표 `base_target.json`, 로봇 설정 `robot.json`, `robot_io.py` | D7, D8 |
-| D7 | 놓을 곳 `place.json` | D8 |
-| D8 | 실행 기록 `run_log.csv` | D9 |
-
-## 카메라·로봇 없이 연습
-
-카메라와 로봇은 조에 1대다. 차례를 기다리는 동안에는 연습 파일로 같은 실습을 한다. 대부분의 날은 `python 0_make_sample.py`로 연습 영상을 만들고, 실행 명령 끝에 `sample`을 붙인다(예: `python 2_pick_target.py sample`). 연습 결과는 `captures/sample/`처럼 따로 생겨 실제로 찍은 파일을 건드리지 않는다. 명령은 날마다 조금 다르니 그날 README를 따른다.
-
-## 잘 안 될 때
-
-날마다 README 맨 아래 「잘 안 될 때」 표에 오류 문구별로 할 일이 있다. 표에 없는 오류는 메시지 전체를 복사해 강사에게 보여 준다.
-
-## 큰 파일
-
-- Mech-Eye SDK: 실습 노트북에 이미 깔려 있다. 없을 때만 강사에게 알리고 받는다(설치 파일이 커서 수업 시간 안에 끝나지 않는다).
-- GPU판 torch: D4 실습 1에서 설치한다. 설치 파일이 커서 인터넷이 느리면 오래 걸린다.
-- 사전학습 가중치(공개 사진으로 미리 학습해 둔 모델의 숫자들, 약 170 MB): D4에서 처음 학습할 때 torchvision이 인터넷에서 받는다.
-- 예비 model.pt와 예비 라벨 데이터: D4 학습이 안 됐을 때 쓴다. 저장소에는 없고 강사가 나눠 준다. 둘 위치는 D4와 D5 README에 적혀 있다.
+- [ ] 새 홈으로 로봇을 처음 보낼 때 펜던트로 저속 이동하며 주변과 케이블을 확인한다. 아직 실제로 움직여 보지 않았다.
+- [ ] 놓는 위치 저장과 합친 디지털 트윈을 실제 카메라와 로봇으로 확인한다. 지금까지는 시뮬레이션으로만 확인했다.
+- [ ] 새 홈에서 빈 작업대 depth를 다시 찍는다.
+- [ ] 위치를 아는 물체로 좌표 오차를 잰다. `offset.json`이 없어 준비 점검 M7이 경고로 나온다.
+- [ ] `t05_twin_sim_and_api.py`의 실패 1건(`test_real_eye_in_hand_auto_home_and_fail_closed_and_toctou_epoch`)을 정리한다. 테스트에 옛 홈 높이(320 mm)가 고정돼 있다.
+- [ ] 작업대 전체를 봐야 하면 두 자세에서 찍어 합치는 기능을 만든다. 계산상 98% 정도 보인다.

@@ -1,13 +1,13 @@
 ---
 version: 1
 slug: "code-d9-app-index-html"
-primary_target: "code/D9/app/index.html"
-related_targets: ["code/D9/app/app.css"]
+primary_target: "code/app/index.html"
+related_targets: ["code/app/app.css"]
 ---
 
 # Surface Brief — D9 협동로봇 작업자 디지털 트윈 HMI
 
-- **Scope**: `code/D9/app/index.html`, `code/D9/app/app.css` (작업자 3D 워크벤치 중심 리디자인, 엔지니어·관리자 공통 토큰 조화)
+- **Scope**: `code/app/index.html`, `code/app/app.css` (작업자 3D 워크벤치 중심 리디자인, 엔지니어·관리자 공통 토큰 조화)
 - **Visitor Mode**: Operate (code-led)
 - **Audience & Task**: 밝은 실습실·현장 조명 아래 HCR-3A 협동로봇 오퍼레이터가 3D 화면과 우측 책갈피 패널로 로봇 직교/관절 조그·수치 이동, 장애물 본체 드래그/수치/삭제, 순서·자동 수거 반복 작업을 안전하게 수행한다.
 
