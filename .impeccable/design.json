@@ -1,0 +1,614 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-30T01:07:01Z",
+  "title": "Design System: D9 Operator Digital Twin HMI",
+  "extensions": {
+    "colorMeta": {
+      "precision-blue": {
+        "role": "primary",
+        "displayName": "Precision Blue",
+        "canonical": "#0369a1",
+        "tonalRamp": [
+          "oklch(18% 0.055 242)",
+          "oklch(28% 0.085 242)",
+          "oklch(39% 0.115 242)",
+          "oklch(49% 0.132 242)",
+          "oklch(60% 0.125 242)",
+          "oklch(74% 0.095 242)",
+          "oklch(87% 0.050 242)",
+          "oklch(96% 0.016 242)"
+        ]
+      },
+      "precision-blue-deep": {
+        "role": "primary",
+        "displayName": "Precision Blue Deep",
+        "canonical": "#075985",
+        "tonalRamp": [
+          "oklch(17% 0.050 242)",
+          "oklch(27% 0.078 242)",
+          "oklch(37% 0.105 242)",
+          "oklch(44% 0.112 242)",
+          "oklch(57% 0.105 242)",
+          "oklch(72% 0.080 242)",
+          "oklch(86% 0.042 242)",
+          "oklch(96% 0.014 242)"
+        ]
+      },
+      "precision-blue-soft": {
+        "role": "primary",
+        "displayName": "Precision Blue Soft",
+        "canonical": "#f0f9ff",
+        "tonalRamp": [
+          "oklch(19% 0.032 236)",
+          "oklch(31% 0.048 236)",
+          "oklch(44% 0.062 236)",
+          "oklch(58% 0.068 236)",
+          "oklch(72% 0.058 236)",
+          "oklch(84% 0.040 236)",
+          "oklch(92% 0.024 236)",
+          "oklch(97.5% 0.012 236)"
+        ]
+      },
+      "focus-sky": {
+        "role": "primary",
+        "displayName": "Focus Sky",
+        "canonical": "#0284c7",
+        "tonalRamp": [
+          "oklch(19% 0.060 237)",
+          "oklch(30% 0.095 237)",
+          "oklch(43% 0.130 237)",
+          "oklch(57% 0.148 237)",
+          "oklch(67% 0.135 237)",
+          "oklch(78% 0.098 237)",
+          "oklch(89% 0.052 237)",
+          "oklch(96% 0.018 237)"
+        ]
+      },
+      "command-slate": {
+        "role": "neutral",
+        "displayName": "Command Slate",
+        "canonical": "#0f172a",
+        "tonalRamp": [
+          "oklch(16% 0.028 260)",
+          "oklch(24% 0.032 260)",
+          "oklch(35% 0.030 260)",
+          "oklch(48% 0.026 260)",
+          "oklch(62% 0.022 260)",
+          "oklch(76% 0.016 260)",
+          "oklch(88% 0.010 260)",
+          "oklch(96% 0.005 260)"
+        ]
+      },
+      "slate-secondary": {
+        "role": "neutral",
+        "displayName": "Slate Secondary",
+        "canonical": "#475569",
+        "tonalRamp": [
+          "oklch(18% 0.022 256)",
+          "oklch(29% 0.028 256)",
+          "oklch(44% 0.030 256)",
+          "oklch(55% 0.026 256)",
+          "oklch(68% 0.020 256)",
+          "oklch(80% 0.014 256)",
+          "oklch(90% 0.008 256)",
+          "oklch(96% 0.004 256)"
+        ]
+      },
+      "slate-muted": {
+        "role": "neutral",
+        "displayName": "Slate Muted",
+        "canonical": "#526071",
+        "tonalRamp": [
+          "oklch(18% 0.020 252)",
+          "oklch(30% 0.024 252)",
+          "oklch(48% 0.026 252)",
+          "oklch(58% 0.024 252)",
+          "oklch(70% 0.018 252)",
+          "oklch(81% 0.012 252)",
+          "oklch(90% 0.007 252)",
+          "oklch(96% 0.004 252)"
+        ]
+      },
+      "stage-ground": {
+        "role": "neutral",
+        "displayName": "Stage Ground",
+        "canonical": "#f4f6f8",
+        "tonalRamp": [
+          "oklch(18% 0.008 245)",
+          "oklch(30% 0.010 245)",
+          "oklch(44% 0.010 245)",
+          "oklch(58% 0.009 245)",
+          "oklch(72% 0.008 245)",
+          "oklch(84% 0.006 245)",
+          "oklch(93% 0.005 245)",
+          "oklch(97% 0.004 245)"
+        ]
+      },
+      "panel-white": {
+        "role": "neutral",
+        "displayName": "Panel White",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "oklch(16% 0.000 0)",
+          "oklch(28% 0.000 0)",
+          "oklch(42% 0.000 0)",
+          "oklch(56% 0.000 0)",
+          "oklch(70% 0.000 0)",
+          "oklch(83% 0.000 0)",
+          "oklch(93% 0.000 0)",
+          "oklch(99% 0.000 0)"
+        ]
+      },
+      "tray-surface": {
+        "role": "neutral",
+        "displayName": "Tray Surface",
+        "canonical": "#f8fafc",
+        "tonalRamp": [
+          "oklch(18% 0.007 248)",
+          "oklch(30% 0.009 248)",
+          "oklch(44% 0.009 248)",
+          "oklch(58% 0.008 248)",
+          "oklch(72% 0.007 248)",
+          "oklch(85% 0.006 248)",
+          "oklch(94% 0.004 248)",
+          "oklch(98% 0.003 248)"
+        ]
+      },
+      "slate-mist": {
+        "role": "neutral",
+        "displayName": "Slate Mist",
+        "canonical": "#f1f5f9",
+        "tonalRamp": [
+          "oklch(18% 0.010 250)",
+          "oklch(30% 0.012 250)",
+          "oklch(44% 0.012 250)",
+          "oklch(58% 0.011 250)",
+          "oklch(72% 0.010 250)",
+          "oklch(84% 0.008 250)",
+          "oklch(92% 0.006 250)",
+          "oklch(96.5% 0.005 250)"
+        ]
+      },
+      "bookmark-recessed": {
+        "role": "neutral",
+        "displayName": "Bookmark Recessed",
+        "canonical": "#eef2f6",
+        "tonalRamp": [
+          "oklch(18% 0.011 248)",
+          "oklch(30% 0.013 248)",
+          "oklch(44% 0.013 248)",
+          "oklch(58% 0.012 248)",
+          "oklch(72% 0.010 248)",
+          "oklch(84% 0.008 248)",
+          "oklch(92% 0.007 248)",
+          "oklch(96% 0.005 248)"
+        ]
+      },
+      "hairline-strong": {
+        "role": "neutral",
+        "displayName": "Hairline Strong",
+        "canonical": "#cbd5e1",
+        "tonalRamp": [
+          "oklch(18% 0.014 252)",
+          "oklch(30% 0.017 252)",
+          "oklch(44% 0.018 252)",
+          "oklch(58% 0.018 252)",
+          "oklch(72% 0.017 252)",
+          "oklch(86% 0.015 252)",
+          "oklch(93% 0.009 252)",
+          "oklch(97% 0.004 252)"
+        ]
+      },
+      "hairline": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "#dce3eb",
+        "tonalRamp": [
+          "oklch(18% 0.012 250)",
+          "oklch(30% 0.014 250)",
+          "oklch(44% 0.015 250)",
+          "oklch(58% 0.014 250)",
+          "oklch(72% 0.013 250)",
+          "oklch(85% 0.012 250)",
+          "oklch(91% 0.010 250)",
+          "oklch(96.5% 0.005 250)"
+        ]
+      },
+      "hairline-soft": {
+        "role": "neutral",
+        "displayName": "Hairline Soft",
+        "canonical": "#e9eef4",
+        "tonalRamp": [
+          "oklch(18% 0.010 248)",
+          "oklch(30% 0.012 248)",
+          "oklch(44% 0.012 248)",
+          "oklch(58% 0.011 248)",
+          "oklch(72% 0.010 248)",
+          "oklch(85% 0.009 248)",
+          "oklch(94% 0.008 248)",
+          "oklch(97.5% 0.004 248)"
+        ]
+      },
+      "signal-red": {
+        "role": "semantic",
+        "displayName": "Signal Red",
+        "canonical": "#dc2626",
+        "tonalRamp": [
+          "oklch(20% 0.080 27)",
+          "oklch(32% 0.130 27)",
+          "oklch(45% 0.175 27)",
+          "oklch(57% 0.212 27)",
+          "oklch(67% 0.185 27)",
+          "oklch(79% 0.120 27)",
+          "oklch(90% 0.055 27)",
+          "oklch(96.5% 0.016 27)"
+        ]
+      },
+      "signal-red-deep": {
+        "role": "semantic",
+        "displayName": "Signal Red Deep",
+        "canonical": "#b91c1c",
+        "tonalRamp": [
+          "oklch(19% 0.075 27)",
+          "oklch(30% 0.120 27)",
+          "oklch(43% 0.165 27)",
+          "oklch(50% 0.188 27)",
+          "oklch(63% 0.165 27)",
+          "oklch(76% 0.110 27)",
+          "oklch(89% 0.050 27)",
+          "oklch(96% 0.015 27)"
+        ]
+      },
+      "signal-red-soft": {
+        "role": "semantic",
+        "displayName": "Signal Red Soft",
+        "canonical": "#fef2f2",
+        "tonalRamp": [
+          "oklch(20% 0.045 25)",
+          "oklch(33% 0.068 25)",
+          "oklch(47% 0.085 25)",
+          "oklch(60% 0.090 25)",
+          "oklch(74% 0.072 25)",
+          "oklch(85% 0.046 25)",
+          "oklch(93% 0.024 25)",
+          "oklch(97% 0.012 25)"
+        ]
+      },
+      "safe-green": {
+        "role": "semantic",
+        "displayName": "Safe Green",
+        "canonical": "#15803d",
+        "tonalRamp": [
+          "oklch(19% 0.055 148)",
+          "oklch(30% 0.090 148)",
+          "oklch(43% 0.128 148)",
+          "oklch(52% 0.145 148)",
+          "oklch(64% 0.132 148)",
+          "oklch(77% 0.095 148)",
+          "oklch(89% 0.048 148)",
+          "oklch(96.5% 0.016 148)"
+        ]
+      },
+      "safe-green-action": {
+        "role": "semantic",
+        "displayName": "Safe Green Action",
+        "canonical": "#16a34a",
+        "tonalRamp": [
+          "oklch(20% 0.060 148)",
+          "oklch(32% 0.100 148)",
+          "oklch(46% 0.142 148)",
+          "oklch(62% 0.168 148)",
+          "oklch(71% 0.148 148)",
+          "oklch(81% 0.102 148)",
+          "oklch(90% 0.050 148)",
+          "oklch(97% 0.016 148)"
+        ]
+      },
+      "safe-green-soft": {
+        "role": "semantic",
+        "displayName": "Safe Green Soft",
+        "canonical": "#ecfdf3",
+        "tonalRamp": [
+          "oklch(20% 0.036 150)",
+          "oklch(33% 0.054 150)",
+          "oklch(47% 0.068 150)",
+          "oklch(61% 0.072 150)",
+          "oklch(74% 0.060 150)",
+          "oklch(86% 0.042 150)",
+          "oklch(93% 0.025 150)",
+          "oklch(97.5% 0.014 150)"
+        ]
+      },
+      "caution-amber": {
+        "role": "semantic",
+        "displayName": "Caution Amber",
+        "canonical": "#b45309",
+        "tonalRamp": [
+          "oklch(20% 0.055 62)",
+          "oklch(32% 0.090 62)",
+          "oklch(45% 0.125 62)",
+          "oklch(55% 0.142 62)",
+          "oklch(67% 0.130 62)",
+          "oklch(79% 0.095 62)",
+          "oklch(90% 0.048 62)",
+          "oklch(97% 0.016 62)"
+        ]
+      },
+      "caution-amber-action": {
+        "role": "semantic",
+        "displayName": "Caution Amber Action",
+        "canonical": "#eab308",
+        "tonalRamp": [
+          "oklch(21% 0.055 92)",
+          "oklch(34% 0.088 92)",
+          "oklch(49% 0.122 92)",
+          "oklch(64% 0.150 92)",
+          "oklch(79% 0.165 92)",
+          "oklch(86% 0.122 92)",
+          "oklch(93% 0.064 92)",
+          "oklch(98% 0.020 92)"
+        ]
+      },
+      "caution-amber-soft": {
+        "role": "semantic",
+        "displayName": "Caution Amber Soft",
+        "canonical": "#fffbeb",
+        "tonalRamp": [
+          "oklch(21% 0.036 90)",
+          "oklch(34% 0.056 90)",
+          "oklch(48% 0.072 90)",
+          "oklch(62% 0.078 90)",
+          "oklch(76% 0.068 90)",
+          "oklch(87% 0.050 90)",
+          "oklch(94% 0.030 90)",
+          "oklch(98.5% 0.016 90)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display Telemetry",
+        "purpose": "Manager KPI summary metrics and high-priority monospaced operational counts."
+      },
+      "headline": {
+        "displayName": "Panel Headline",
+        "purpose": "Primary panel titles, confirmation dialog titles, and top-bar application identity."
+      },
+      "title": {
+        "displayName": "Workbench Title",
+        "purpose": "Active sidebar pane header and diagnostic subsection headings."
+      },
+      "body": {
+        "displayName": "Body Copy",
+        "purpose": "Base UI prose, diagnostic hints, modal descriptions, and multi-line status notices."
+      },
+      "control": {
+        "displayName": "Control Text",
+        "purpose": "Buttons, role navigation tabs, and primary interactive triggers."
+      },
+      "label": {
+        "displayName": "Instrument Label",
+        "purpose": "Sidebar section titles, vertical bookmark labels, stage toolbar actions, and status pills."
+      },
+      "mono-readout": {
+        "displayName": "Mono Readout",
+        "purpose": "Tabular-locked 6-axis inputs, obstacle dimensions, telemetry grids, 3D cursor HUD, and step pills."
+      }
+    },
+    "shadows": [
+      {
+        "name": "shadow-float",
+        "value": "0 8px 24px rgba(15, 23, 42, 0.10), 0 2px 6px rgba(15, 23, 42, 0.05)",
+        "purpose": "Desktop floating 3D stage toolbars, playback capsule, IK reachability legend, camera PiP, and borderless fit-content stage toasts."
+      },
+      {
+        "name": "bookmark-resting",
+        "value": "-3px 2px 8px rgba(15, 23, 42, 0.06)",
+        "purpose": "Directional leftward shadow anchoring inactive vertical index tabs over the 3D stage edge."
+      },
+      {
+        "name": "bookmark-active",
+        "value": "-6px 4px 14px rgba(15, 23, 42, 0.09)",
+        "purpose": "Deeper directional lift on the active left-edge index bookmark fused with the panel surface."
+      },
+      {
+        "name": "segment-active",
+        "value": "0 1px 2px rgba(15, 23, 42, 0.08)",
+        "purpose": "Micro-lift separating the active white segment button inside its recessed track."
+      },
+      {
+        "name": "coord-hud",
+        "value": "0 6px 16px rgba(15, 23, 42, 0.24)",
+        "purpose": "Separation for the dark translucent 3D cursor coordinate HUD."
+      },
+      {
+        "name": "path-actions-capsule",
+        "value": "0 10px 28px rgba(15, 23, 42, 0.22)",
+        "purpose": "Elevated capsule holding projected 3D path approve/edit/reject circular orbs."
+      },
+      {
+        "name": "moving-banner",
+        "value": "0 8px 24px rgba(15, 23, 42, 0.28)",
+        "purpose": "Viewport-fixed Signal Red emergency live-motion warning banner."
+      },
+      {
+        "name": "dialog-modal",
+        "value": "0 20px 54px rgba(15, 23, 42, 0.30)",
+        "purpose": "Top-layer safety confirmation modal dialog."
+      }
+    ],
+    "motion": [
+      {
+        "name": "jog-press",
+        "value": "100ms ease",
+        "purpose": "Immediate tactile press transition on 2rem 6-axis jog stepper buttons."
+      },
+      {
+        "name": "segmented-snap",
+        "value": "120ms ease",
+        "purpose": "Fast selection transition for segmented switch pills and obstacle list rows."
+      },
+      {
+        "name": "control-standard",
+        "value": "130ms ease",
+        "purpose": "Default hover and active feedback for buttons, stage toolbar controls, and 3D path action orbs."
+      },
+      {
+        "name": "tab-shift",
+        "value": "140ms ease",
+        "purpose": "Smooth width, surface, and shadow response for top role tabs and protruding left-edge index bookmarks."
+      },
+      {
+        "name": "path-action-pop",
+        "value": "180ms cubic-bezier(0.2, 0.9, 0.3, 1.1)",
+        "purpose": "Subtle spring entry for the 3D projected path-decision capsule (disabled under prefers-reduced-motion)."
+      },
+      {
+        "name": "stage-pulse",
+        "value": "1.2s ease-in-out infinite",
+        "purpose": "Active pipeline stage indicator pulse in the Engineer diagnostic view (disabled under prefers-reduced-motion)."
+      }
+    ],
+    "breakpoints": [
+      { "name": "compact-header", "value": "640px" },
+      { "name": "narrow-actions", "value": "700px" },
+      { "name": "tablet-workbench", "value": "960px" },
+      { "name": "wide-diagnostics", "value": "1200px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Action & Safety Execute Buttons",
+      "kind": "button",
+      "refersTo": "button-execute",
+      "description": "Tiered buttons separating routine Precision Blue actions, quiet hairline controls, Signal Red robot motion execution, and high-contrast legible disabled states.",
+      "html": "<div class=\"ds-btn-group\"><button type=\"button\" class=\"ds-btn ds-btn-primary\">입력값으로 이동</button><button type=\"button\" class=\"ds-btn ds-btn-quiet\">홈 자세</button><button type=\"button\" class=\"ds-btn ds-btn-go\">로봇 이동 실행</button><button type=\"button\" class=\"ds-btn ds-btn-go\" disabled>확인 전 비활성</button></div>",
+      "css": ".ds-btn-group { display: flex; flex-wrap: wrap; align-items: center; gap: 0.55rem; font-family: var(--font, \"Pretendard\", \"Segoe UI\", \"Malgun Gothic\", system-ui, sans-serif); } .ds-btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.34rem; min-height: 2.35rem; padding: 0.38rem 0.85rem; font: inherit; font-size: 0.86rem; font-weight: 600; border: 1px solid var(--accent, #0369a1); border-radius: 7px; background: var(--surface, #ffffff); color: var(--accent, #0369a1); cursor: pointer; transition: background-color 130ms ease, color 130ms ease, border-color 130ms ease; } .ds-btn:focus-visible { outline: 2.5px solid var(--focus, #0284c7); outline-offset: 2px; border-radius: 5px; } .ds-btn-primary { background: var(--accent, #0369a1); border-color: var(--accent, #0369a1); color: var(--accent-ink, #ffffff); } .ds-btn-primary:hover:not(:disabled) { background: var(--accent-hover, #075985); border-color: var(--accent-hover, #075985); } .ds-btn-quiet { border-color: var(--line, #dce3eb); color: var(--ink, #0f172a); background: var(--surface, #ffffff); } .ds-btn-quiet:hover:not(:disabled) { background: var(--surface-muted, #f8fafc); border-color: #94a3b8; } .ds-btn-go { min-height: 2.65rem; min-width: 8rem; font-size: 0.92rem; font-weight: 700; background: var(--go, #dc2626); border-color: var(--go, #dc2626); color: #ffffff; } .ds-btn-go:hover:not(:disabled) { background: var(--go-hover, #b91c1c); border-color: var(--go-hover, #b91c1c); } .ds-btn:disabled { border-color: var(--line, #dce3eb); color: var(--ink-2, #475569); background: #f1f5f9; cursor: not-allowed; }"
+    },
+    {
+      "name": "Left-Edge Index Bookmarks",
+      "kind": "nav",
+      "refersTo": "bookmark-tab",
+      "description": "Signature physical vertical index tabs protruding from the left edge of the 392px right control sidebar.",
+      "html": "<div class=\"ds-bm-demo\"><nav class=\"ds-bm-rail\" role=\"tablist\" aria-orientation=\"vertical\" aria-label=\"제어 패널 책갈피\"><button type=\"button\" role=\"tab\" class=\"ds-bm-tab ds-bm-active\" aria-selected=\"true\"><svg class=\"ds-ic\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M5 16.5h10M7 16.5l1.5-5 4-4 3 1.5\"/><circle cx=\"8.5\" cy=\"11.5\" r=\"1.4\"/><circle cx=\"12.5\" cy=\"7.5\" r=\"1.4\"/><path d=\"M15.5 9l1.8-1.5M15.5 9l.8 2.2\"/></svg><span class=\"ds-bm-text\">로봇</span></button><button type=\"button\" role=\"tab\" class=\"ds-bm-tab\" aria-selected=\"false\"><svg class=\"ds-ic\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M10 3L17 6.8 10 10.6 3 6.8z\"/><path d=\"M3 10.4l7 3.8 7-3.8\"/><path d=\"M3 13.8l7 3.7 7-3.7\"/></svg><span class=\"ds-bm-text\">장애물</span><span class=\"ds-bm-count\">2</span></button><button type=\"button\" role=\"tab\" class=\"ds-bm-tab\" aria-selected=\"false\"><svg class=\"ds-ic\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M7.5 5.5h9M7.5 10h9M7.5 14.5h9\"/><circle cx=\"4\" cy=\"5.5\" r=\"1\"/><circle cx=\"4\" cy=\"10\" r=\"1\"/><circle cx=\"4\" cy=\"14.5\" r=\"1\"/></svg><span class=\"ds-bm-text\">작업</span><span class=\"ds-bm-count\">3</span></button></nav><div class=\"ds-bm-panel\"><strong>로봇 상태 · 직접 제어</strong><span>HCR-3A · 대기</span></div></div>",
+      "css": ".ds-bm-demo { display: inline-flex; align-items: stretch; padding-left: 40px; position: relative; font-family: var(--font, \"Pretendard\", \"Segoe UI\", \"Malgun Gothic\", system-ui, sans-serif); background: var(--ground, #f4f6f8); } .ds-bm-rail { position: absolute; top: 12px; left: 0; width: 41px; display: flex; flex-direction: column; gap: 6px; z-index: 2; } .ds-bm-tab { width: 40px; padding: 11px 4px; border: 1px solid var(--line, #dce3eb); border-right: 0; border-radius: 10px 0 0 10px; background: #eef2f6; color: var(--ink-2, #475569); font: inherit; font-size: 0.8rem; font-weight: 700; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 6px; box-shadow: -3px 2px 8px rgba(15, 23, 42, 0.06); transition: background-color 140ms ease, color 140ms ease, width 140ms ease, box-shadow 140ms ease; } .ds-bm-tab:hover:not(.ds-bm-active) { background: #f8fafc; color: var(--ink, #0f172a); } .ds-bm-tab:focus-visible { outline: 2.5px solid var(--focus, #0284c7); outline-offset: 2px; } .ds-bm-tab.ds-bm-active { width: 42px; margin-left: -1px; background: var(--surface, #ffffff); color: var(--accent-hover, #075985); border-color: #cbd5e1; box-shadow: -6px 4px 14px rgba(15, 23, 42, 0.09); z-index: 4; } .ds-bm-tab .ds-ic { width: 0.95rem; height: 0.95rem; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; } .ds-bm-text { writing-mode: vertical-rl; text-orientation: upright; letter-spacing: 0.08em; line-height: 1; } .ds-bm-count { min-width: 1.25rem; height: 1.25rem; padding: 0 0.3rem; border-radius: 999px; background: #dde5ee; color: var(--ink, #0f172a); font-family: var(--mono, \"Cascadia Mono\", \"Consolas\", monospace); font-size: 0.72rem; font-weight: 700; font-variant-numeric: tabular-nums; display: grid; place-items: center; } .ds-bm-tab.ds-bm-active .ds-bm-count { background: var(--accent, #0369a1); color: #ffffff; } .ds-bm-panel { min-width: 210px; min-height: 224px; padding: 0.9rem 1rem; background: var(--surface, #ffffff); border-left: 1px solid #cbd5e1; display: flex; flex-direction: column; gap: 0.2rem; } .ds-bm-panel strong { font-size: 0.94rem; color: var(--ink, #0f172a); } .ds-bm-panel span { font-size: 0.75rem; font-weight: 600; color: var(--ink-2, #475569); }"
+    },
+    {
+      "name": "6-Axis Jog & Numeric Input",
+      "kind": "input",
+      "refersTo": "axis-input",
+      "description": "Precision step-size pills paired with tactile minus/plus jog squares and right-aligned tabular-nums decimal entry with embedded unit suffix.",
+      "html": "<div class=\"ds-jog-block\"><div class=\"ds-jog-head\"><span class=\"ds-sec-title\">직교 조그 · 수치 이동</span><div class=\"ds-step-pills\" role=\"group\" aria-label=\"조그 이동 단위\"><button type=\"button\" class=\"ds-step-pill\">1</button><button type=\"button\" class=\"ds-step-pill\">5</button><button type=\"button\" class=\"ds-step-pill ds-step-active\" aria-pressed=\"true\">10</button><button type=\"button\" class=\"ds-step-pill\">25</button></div></div><div class=\"ds-axis-row\"><label class=\"ds-axis-name\" for=\"ds-jog-x\">X</label><button type=\"button\" class=\"ds-jog-btn\" aria-label=\"X 감소\"><svg class=\"ds-ic\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M4.5 10h11\"/></svg></button><div class=\"ds-axis-wrap\"><input id=\"ds-jog-x\" class=\"ds-axis-input\" type=\"number\" step=\"0.1\" value=\"320.0\"><span class=\"ds-axis-unit\">mm</span></div><button type=\"button\" class=\"ds-jog-btn\" aria-label=\"X 증가\"><svg class=\"ds-ic\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M10 4.5v11M4.5 10h11\"/></svg></button></div><div class=\"ds-axis-row\"><label class=\"ds-axis-name\" for=\"ds-jog-z\">Z</label><button type=\"button\" class=\"ds-jog-btn\" aria-label=\"Z 감소\"><svg class=\"ds-ic\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M4.5 10h11\"/></svg></button><div class=\"ds-axis-wrap\"><input id=\"ds-jog-z\" class=\"ds-axis-input\" type=\"number\" step=\"0.1\" value=\"185.5\"><span class=\"ds-axis-unit\">mm</span></div><button type=\"button\" class=\"ds-jog-btn\" aria-label=\"Z 증가\"><svg class=\"ds-ic\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M10 4.5v11M4.5 10h11\"/></svg></button></div></div>",
+      "css": ".ds-jog-block { display: flex; flex-direction: column; gap: 0.45rem; max-width: 340px; font-family: var(--font, \"Pretendard\", \"Segoe UI\", \"Malgun Gothic\", system-ui, sans-serif); } .ds-jog-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; } .ds-sec-title { font-size: 0.78rem; font-weight: 700; color: var(--ink-2, #475569); } .ds-step-pills { display: inline-flex; gap: 0.2rem; } .ds-step-pill { min-width: 1.85rem; height: 1.55rem; padding: 0 0.42rem; border: 1px solid var(--line, #dce3eb); border-radius: 5px; background: var(--surface, #ffffff); color: var(--ink-2, #475569); font-family: var(--mono, \"Cascadia Mono\", \"Consolas\", monospace); font-size: 0.72rem; font-weight: 700; font-variant-numeric: tabular-nums; cursor: pointer; } .ds-step-pill:hover { border-color: #94a3b8; color: var(--ink, #0f172a); } .ds-step-pill.ds-step-active { border-color: var(--accent, #0369a1); background: var(--accent-soft, #f0f9ff); color: var(--accent-hover, #075985); } .ds-step-pill:focus-visible, .ds-jog-btn:focus-visible { outline: 2.5px solid var(--focus, #0284c7); outline-offset: 2px; border-radius: 5px; } .ds-axis-row { display: grid; grid-template-columns: 2rem 2rem minmax(0, 1fr) 2rem; align-items: center; gap: 0.3rem; } .ds-axis-name { font-family: var(--mono, \"Cascadia Mono\", \"Consolas\", monospace); font-size: 0.79rem; font-weight: 700; color: var(--ink-2, #475569); } .ds-jog-btn { width: 2rem; height: 2rem; border: 1px solid var(--line, #dce3eb); border-radius: 6px; background: var(--surface-muted, #f8fafc); color: var(--ink, #0f172a); padding: 0; display: grid; place-items: center; cursor: pointer; transition: background-color 100ms ease, border-color 100ms ease, color 100ms ease; } .ds-jog-btn .ds-ic { width: 0.85rem; height: 0.85rem; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; } .ds-jog-btn:hover:not(:disabled) { background: #e2e8f0; border-color: #94a3b8; } .ds-jog-btn:active:not(:disabled) { background: var(--accent, #0369a1); border-color: var(--accent, #0369a1); color: #ffffff; } .ds-jog-btn:disabled { opacity: 0.45; cursor: not-allowed; } .ds-axis-wrap { position: relative; display: flex; align-items: center; } .ds-axis-input { width: 100%; height: 2rem; border: 1px solid var(--line, #dce3eb); border-radius: 6px; padding: 0 2.55rem 0 0.55rem; font-family: var(--mono, \"Cascadia Mono\", \"Consolas\", monospace); font-size: 0.81rem; font-weight: 600; color: var(--ink, #0f172a); text-align: right; background: var(--surface, #ffffff); font-variant-numeric: tabular-nums; -moz-appearance: textfield; } .ds-axis-input::-webkit-inner-spin-button, .ds-axis-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; } .ds-axis-input:focus { outline: none; border-color: var(--accent, #0369a1); box-shadow: 0 0 0 3px rgba(3, 105, 161, 0.14); } .ds-axis-unit { position: absolute; right: 0.5rem; font-size: 0.75rem; font-weight: 600; color: var(--ink-3, #526071); pointer-events: none; }"
+    },
+    {
+      "name": "Coordinate & Task Segmented Switch",
+      "kind": "nav",
+      "refersTo": "segmented-track",
+      "description": "Equal-column recessed track switching between Cartesian flange coordinates and joint angles or sequence and auto-collect modes.",
+      "html": "<div class=\"ds-seg\" role=\"group\" aria-label=\"제어 좌표계 전환\"><button type=\"button\" class=\"ds-seg-btn ds-seg-active\" aria-pressed=\"true\">플랜지 좌표 (mm)</button><button type=\"button\" class=\"ds-seg-btn\" aria-pressed=\"false\">관절각 (deg)</button></div>",
+      "css": ".ds-seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 0.18rem; padding: 0.2rem; border-radius: 8px; background: #f1f5f9; max-width: 340px; font-family: var(--font, \"Pretendard\", \"Segoe UI\", \"Malgun Gothic\", system-ui, sans-serif); } .ds-seg-btn { min-height: 1.95rem; padding: 0.22rem 0.5rem; border: 0; border-radius: 6px; background: transparent; color: var(--ink-2, #475569); font: inherit; font-size: 0.8rem; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background-color 120ms ease, color 120ms ease; } .ds-seg-btn:hover { color: var(--ink, #0f172a); } .ds-seg-btn:focus-visible { outline: 2.5px solid var(--focus, #0284c7); outline-offset: 2px; border-radius: 5px; } .ds-seg-btn.ds-seg-active { background: var(--surface, #ffffff); color: var(--ink, #0f172a); font-weight: 700; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }"
+    },
+    {
+      "name": "Floating Stage Toolbar",
+      "kind": "nav",
+      "refersTo": "stage-toolbar",
+      "description": "Shadow-only translucent white overlay floating above the 3D viewport with dark-slate active tools and Precision Blue display toggles.",
+      "html": "<div class=\"ds-stage-bar\" role=\"toolbar\" aria-label=\"3D 작업 도구\"><button type=\"button\" class=\"ds-tool-btn ds-tool-active\" aria-pressed=\"true\"><svg class=\"ds-ic\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M6 3v5M14 3v5M6 8h8M10 8v3\"/><rect x=\"6\" y=\"12\" width=\"8\" height=\"5\" rx=\"1\"/></svg><span>물체 옮기기</span></button><button type=\"button\" class=\"ds-tool-btn\" aria-pressed=\"false\"><svg class=\"ds-ic\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M10 2.5v15M2.5 10h15M10 2.5l-2.2 2.2M10 2.5l2.2 2.2M10 17.5l-2.2-2.2M10 17.5l2.2-2.2M2.5 10l2.2-2.2M2.5 10l2.2 2.2M17.5 10l-2.2-2.2M17.5 10l-2.2 2.2\"/></svg><span>직접 이동</span></button><span class=\"ds-tool-sep\" aria-hidden=\"true\"></span><button type=\"button\" class=\"ds-tool-btn\" aria-pressed=\"false\"><svg class=\"ds-ic\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M10 2.5L17 6.5v7L10 17.5 3 13.5v-7z\"/><path d=\"M3 6.5l7 4 7-4M10 10.5v7\"/></svg><span>상자 추가</span></button><span class=\"ds-tool-sep\" aria-hidden=\"true\"></span><button type=\"button\" class=\"ds-view-btn ds-view-active\" aria-pressed=\"true\"><svg class=\"ds-ic\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><circle cx=\"10\" cy=\"10\" r=\"7.5\"/><path d=\"M4.8 4.8l10.4 10.4\"/></svg><span>IK 한계</span></button></div>",
+      "css": ".ds-stage-bar { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.12rem; padding: 0.2rem; border-radius: 9px; background: rgba(255, 255, 255, 0.94); box-shadow: var(--shadow-float, 0 8px 24px rgba(15, 23, 42, 0.10), 0 2px 6px rgba(15, 23, 42, 0.05)); font-family: var(--font, \"Pretendard\", \"Segoe UI\", \"Malgun Gothic\", system-ui, sans-serif); } .ds-tool-btn, .ds-view-btn { display: inline-flex; align-items: center; gap: 0.22rem; min-height: 1.9rem; padding: 0.2rem 0.44rem; border: 0; border-radius: 6px; background: transparent; color: var(--ink, #0f172a); font: inherit; font-size: 0.76rem; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background-color 130ms ease, color 130ms ease; } .ds-tool-btn .ds-ic, .ds-view-btn .ds-ic { width: 0.92rem; height: 0.92rem; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; } .ds-tool-btn:hover, .ds-view-btn:hover:not(:disabled) { background: #f1f5f9; } .ds-tool-btn:focus-visible, .ds-view-btn:focus-visible { outline: 2.5px solid var(--focus, #0284c7); outline-offset: 2px; border-radius: 5px; } .ds-tool-btn.ds-tool-active { background: var(--shell, #0f172a); color: #ffffff; } .ds-view-btn.ds-view-active { background: var(--accent, #0369a1); color: #ffffff; } .ds-view-btn.ds-view-active:hover:not(:disabled) { background: var(--accent-hover, #075985); color: #ffffff; } .ds-tool-sep { width: 1px; height: 1.15rem; background: var(--line, #dce3eb); margin: 0 0.14rem; }"
+    },
+    {
+      "name": "Safety Interlock Footer Bar",
+      "kind": "custom",
+      "refersTo": "safety-footer",
+      "description": "Permanently pinned bottom execution bar combining loop progress, mandatory emergency-stop checkbox, Signal Red execute trigger, and Stop button.",
+      "html": "<div class=\"ds-confirm ds-confirm-ready\"><p class=\"ds-run-progress\">1/3 회차 · 2/4 단계 검증 완료</p><label class=\"ds-estop\"><input type=\"checkbox\" checked><span>비상정지 준비 및 안전 경로 확인 완료</span></label><div class=\"ds-confirm-actions\"><button type=\"button\" class=\"ds-confirm-go\">로봇 이동 실행</button><button type=\"button\" class=\"ds-confirm-stop\">정지</button></div></div>",
+      "css": ".ds-confirm { max-width: 392px; padding: 0.75rem 1.05rem 0.88rem; border-top: 1px solid var(--line, #dce3eb); background: var(--surface-muted, #f8fafc); display: flex; flex-direction: column; gap: 0.55rem; font-family: var(--font, \"Pretendard\", \"Segoe UI\", \"Malgun Gothic\", system-ui, sans-serif); } .ds-confirm-ready { border-top-color: #fca5a5; background: #fff9f9; } .ds-run-progress { margin: 0; padding: 0.34rem 0.6rem; border-radius: 6px; background: var(--accent-soft, #f0f9ff); color: var(--accent-hover, #075985); font-size: 0.78rem; font-weight: 700; font-variant-numeric: tabular-nums; } .ds-estop { display: flex; align-items: center; gap: 0.5rem; font-size: 0.8rem; font-weight: 600; line-height: 1.35; color: var(--ink, #0f172a); cursor: pointer; } .ds-estop input { width: 1.1rem; height: 1.1rem; accent-color: var(--go, #dc2626); flex: none; } .ds-confirm-actions { display: flex; gap: 0.45rem; } .ds-confirm-go { flex: 1 1 auto; min-height: 2.65rem; padding: 0.38rem 0.85rem; border: 1px solid var(--go, #dc2626); border-radius: 7px; background: var(--go, #dc2626); color: #ffffff; font: inherit; font-size: 0.92rem; font-weight: 700; cursor: pointer; transition: background-color 130ms ease, border-color 130ms ease; } .ds-confirm-go:hover:not(:disabled) { background: var(--go-hover, #b91c1c); border-color: var(--go-hover, #b91c1c); } .ds-confirm-go:disabled { background: #f1f5f9; border-color: var(--line, #dce3eb); color: var(--ink-2, #475569); cursor: not-allowed; } .ds-confirm-stop { min-width: 5.2rem; min-height: 2.65rem; padding: 0.38rem 0.85rem; border: 1px solid var(--act-red, #dc2626); border-radius: 7px; background: var(--surface, #ffffff); color: var(--fail, #b91c1c); font: inherit; font-size: 0.86rem; font-weight: 700; cursor: pointer; transition: background-color 130ms ease; } .ds-confirm-stop:hover:not(:disabled) { background: #fef2f2; } .ds-confirm-go:focus-visible, .ds-confirm-stop:focus-visible, .ds-estop input:focus-visible { outline: 2.5px solid var(--focus, #0284c7); outline-offset: 2px; border-radius: 5px; }"
+    },
+    {
+      "name": "Floor IK Reachability Legend & Borderless Toast",
+      "kind": "chip",
+      "refersTo": "ik-legend",
+      "description": "Shadow-only non-interactive 3D floor IK hatch key paired with a borderless fit-content stage status toast.",
+      "html": "<div class=\"ds-overlay-pair\"><div class=\"ds-ik-legend\"><span class=\"ds-ik-swatch\" aria-hidden=\"true\"></span><span>빨간 구역: IK 도달 불가</span></div><div class=\"ds-toast ds-toast-ok\" role=\"status\"><svg class=\"ds-ic\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><circle cx=\"10\" cy=\"10\" r=\"8.5\"/><path d=\"M5.8 10.3l2.8 2.8 5.6-6.2\"/></svg><span>안전 경로 검증 완료 (6개 경유점)</span></div></div>",
+      "css": ".ds-overlay-pair { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; font-family: var(--font, \"Pretendard\", \"Segoe UI\", \"Malgun Gothic\", system-ui, sans-serif); } .ds-ik-legend { display: inline-flex; align-items: center; gap: 0.42rem; padding: 0.34rem 0.65rem; border-radius: 8px; background: rgba(255, 255, 255, 0.92); box-shadow: var(--shadow-float, 0 8px 24px rgba(15, 23, 42, 0.10), 0 2px 6px rgba(15, 23, 42, 0.05)); font-size: 0.75rem; font-weight: 600; color: var(--ink-2, #475569); } .ds-ik-swatch { width: 0.78rem; height: 0.78rem; border-radius: 3px; background: rgba(220, 38, 38, 0.24); border: 1.5px solid rgba(220, 38, 38, 0.72); flex: none; } .ds-toast { display: inline-flex; align-items: center; gap: 0.45rem; width: fit-content; padding: 0.45rem 0.9rem; border: 0; border-radius: 8px; font-size: 0.83rem; font-weight: 600; box-shadow: var(--shadow-float, 0 8px 24px rgba(15, 23, 42, 0.10), 0 2px 6px rgba(15, 23, 42, 0.05)); } .ds-toast-ok { background: var(--ok-bg, #ecfdf3); color: #14532d; } .ds-toast .ds-ic { width: 1.05rem; height: 1.05rem; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }"
+    },
+    {
+      "name": "Persistent Collision & Reach-Limit Banner",
+      "kind": "card",
+      "refersTo": "alert-banner",
+      "description": "Shared hazard strip anchored above the sidebar scroll area so collision or IK reach-limit alerts remain visible across every bookmark tab.",
+      "html": "<section class=\"ds-alert\" role=\"alert\"><div class=\"ds-alert-head\"><svg class=\"ds-ic\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M10 2.2l8.2 14.8H1.8z\"/><path d=\"M10 7.6v4.3M10 14.5v.4\"/></svg><strong>충돌 위험 감지</strong></div><p class=\"ds-alert-body\">링크 4와 수동 상자 #1 사이 여유 거리가 8 mm 미만입니다.</p><p class=\"ds-alert-sub\">자동 우회 경로가 제안되었습니다 — 3D에서 확정하거나 경유점을 수정하세요.</p></section>",
+      "css": ".ds-alert { max-width: 392px; padding: 0.72rem 1.05rem; background: var(--fail-bg, #fef2f2); border-bottom: 1px solid #fecaca; color: #7f1d1d; display: flex; flex-direction: column; gap: 0.28rem; font-family: var(--font, \"Pretendard\", \"Segoe UI\", \"Malgun Gothic\", system-ui, sans-serif); } .ds-alert-head { display: flex; align-items: center; gap: 0.42rem; font-size: 0.84rem; color: var(--fail, #b91c1c); } .ds-alert-head .ds-ic { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; } .ds-alert-body { margin: 0; font-size: 0.8rem; line-height: 1.4; } .ds-alert-sub { margin: 0; font-size: 0.76rem; font-weight: 600; opacity: 0.92; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Precision Teach Pendant",
+    "overview": "The D9 Operator Digital Twin HMI treats the browser viewport as a calibrated industrial teach pendant rather than a web document. Built for bright robotics laboratories and shop-floor lighting, the interface pairs a crisp cool-neutral daylight palette with a slim dark-slate command header so the live 3D workcell commands immediate attention. Every control surface is tuned for long-duration desktop and tablet operation: high-contrast typography, exact tabular coordinates, unified 1.75px linear SVG iconography, and unmistakable hardware-inspired safety gates.\n\nRather than burying operators in legacy multi-tier card stacks, decorative eyebrow badges, or explanatory paragraphs, the workbench isolates the active instrument behind three protruding physical index bookmarks (`로봇`, `장애물`, `작업`) docked along the left edge of the right-hand control panel. Simulation agility (`sim`) and physical robot safety (`real`) share the exact same spatial chassis—allowing operators to jog, edit obstacles, preview full-body collision and IK reachability, and confirm final `moveLinear` execution through a permanently anchored bottom interlock bar without hunting across screens.",
+    "keyCharacteristics": [
+      "Daylight-calibrated cool neutral light surfaces anchored by a slim `52px` Command Slate header (`#0f172a`) for zero glare in bright labs.",
+      "3D workcell dominance (`1fr`) paired with a disciplined `392px` right-hand control chassis and protruding left-edge index bookmarks (`로봇` / `장애물` / `작업`).",
+      "Strict chromatic separation: Precision Blue (`#0369a1`) for interactive control and focus; Signal Red (`#dc2626`) reserved exclusively for motion execution, collisions, faults, and IK unreachable zones.",
+      "Monospaced `tabular-nums` locking across every coordinate, joint angle, step size, playback speed, and metric counter so live telemetry never jitters.",
+      "Dual-layer depth model: flat `1px` structural hairlines inside docked panels, paired with borderless shadow-only translucent overlays floating over the 3D stage.",
+      "Unified `1.75px` stroke linear SVG icon system with `round` caps and joins, accessible keyboard navigation, and `prefers-reduced-motion` support."
+    ],
+    "rules": [
+      {
+        "name": "The Signal Red Reserve Rule",
+        "body": "Signal Red (`#dc2626`) and Signal Red Deep (`#b91c1c`) are reserved exclusively for physical motion execution, emergency stop/moving alerts, collision faults, destructive deletions, and IK unreachable zones—never for routine navigation, selection, or decorative highlights.",
+        "section": "colors"
+      },
+      {
+        "name": "The Daylight Contrast Rule",
+        "body": "All light-mode surfaces remain anchored between `#ffffff` and `#f4f6f8` with Command Slate (`#0f172a`) text and AA-compliant Precision Blue (`#0369a1`) fills; disabled controls preserve readability with `#475569` ink on `#f1f5f9` rather than low-opacity fading.",
+        "section": "colors"
+      },
+      {
+        "name": "The Single-Accent Discipline Rule",
+        "body": "Precision Blue (`#0369a1`) carries all non-destructive interactive emphasis and active parameter state while surrounding chrome stays cool neutral slate, keeping visual noise away from the 3D workcell.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Lock Rule",
+        "body": "Every live or editable numeric readout—Cartesian coordinates, joint angles, obstacle dimensions, step increments, playback speed, cursor HUD, queue counts, and KPI cards—must use monospaced `tabular-nums` so streaming values never shift layout width.",
+        "section": "typography"
+      },
+      {
+        "name": "The Action-Over-Prose Rule",
+        "body": "Keep control headers concise (`0.78rem` bold) and communicate units (`mm`, `°`) and live state through right-aligned suffixes and compact pills rather than multi-sentence helper copy.",
+        "section": "typography"
+      },
+      {
+        "name": "The Stage-First Split Rule",
+        "body": "The 3D viewport owns all fluid horizontal space (`1fr`) while the right workbench stays locked at `392px` on desktop, guaranteeing that adding controller controls never crushes the workcell view.",
+        "section": "layout"
+      },
+      {
+        "name": "The Flex-Shrink Zero Scroll Rule",
+        "body": "Every direct child inside the sidebar scroll region must enforce `flex-shrink: 0` alongside `min-height: 0` on the scroll container so stacked axis rows, obstacle editors, and task queues always scroll cleanly instead of squashing vertically.",
+        "section": "layout"
+      },
+      {
+        "name": "The Shadow-Only Overlay Rule",
+        "body": "Floating controls over the 3D viewport achieve separation through translucent white surfaces (`rgba(255, 255, 255, 0.92–0.96)`) and soft ambient shadows with zero perimeter border; stationary panels and docked mobile toolbars reverse this by using `1px` hairlines with zero shadow.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do enforce monospaced `tabular-nums` (`Cascadia Mono` / `Consolas`) on every numeric coordinate, joint angle, step increment, playback speed, queue count, and KPI metric.",
+      "Do reserve Signal Red (`#dc2626`) and Signal Red Deep (`#b91c1c`) strictly for robot motion execution, emergency stop/moving alerts, collision faults, destructive deletion, and floor IK unreachable zones.",
+      "Do preserve high-contrast legibility on disabled controls (`#475569` text on `#f1f5f9` surface with `#dce3eb` border) and maintain crisp `2.5px solid #0284c7` `:focus-visible` rings across every interactive element.",
+      "Do keep desktop floating 3D stage overlays borderless with ambient shadow while styling stationary sidebar sections and docked mobile (`<= 960px`) toolbars flat with `1px` hairlines.",
+      "Do enforce `flex-shrink: 0` on direct children of the sidebar scroll region and keep the safety interlock footer pinned (`flex: none`) so execution controls never scroll out of view or compress.",
+      "Do respect `prefers-reduced-motion` by disabling pulsing stage rings and 3D path-action pop-in animations when reduced motion is active."
+    ],
+    "donts": [
+      "Don't stack multi-tier card boxes, decorative eyebrow tags, or lengthy instructional paragraphs inside the operator workbench—prioritize live numbers and 1-click actions.",
+      "Don't add perimeter borders to desktop floating 3D toolbars or fit-content stage toasts, and don't add drop shadows to stationary sidebar sections or telemetry trays.",
+      "Don't apply Precision Blue (`#0369a1`) to motion execution or emergency stop triggers, or use Signal Red (`#dc2626`) on passive tabs or routine selection controls.",
+      "Don't allow floating top stage toolbars to intrude into the `3.1rem` right clearance reserved for the protruding left-edge index bookmarks on desktop.",
+      "Don't expose native browser number-input spinner arrows inside 6-axis jog or obstacle dimension fields; use the dedicated `2rem` tactile jog buttons or direct keyboard entry."
+    ]
+  }
+}

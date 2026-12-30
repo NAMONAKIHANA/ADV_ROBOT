@@ -270,3 +270,324 @@ export function stepJointsLerp(displayQ, targetQ, dtSec, rate = 18) {
 export function computeHeldCenterZ(tipZ, objHeight, carryDz = 17) {
   return Number(tipZ) + Number(carryDz) - Number(objHeight) * 0.5;
 }
+
+export function isPointReachableInMap(x, y, reachMap) {
+  if (!reachMap || !Array.isArray(reachMap.reachable) || !reachMap.reachable.length) return true;
+  const cols = Number(reachMap.cols);
+  const rows = Number(reachMap.rows);
+  const step = Number(reachMap.step_mm);
+  const xMin = Number(reachMap.x_min);
+  const yMin = Number(reachMap.y_min);
+  if (![cols, rows, step, xMin, yMin].every(Number.isFinite) || cols <= 0 || rows <= 0 || step <= 0) {
+    return true;
+  }
+  const c = Math.max(0, Math.min(cols - 1, Math.floor((Number(x) - xMin) / step)));
+  const r = Math.max(0, Math.min(rows - 1, Math.floor((Number(y) - yMin) / step)));
+  return Number(reachMap.reachable[r * cols + c]) === 1;
+}
+
+export function computeIkOverlayMetrics(reachMap, pxPerCell = 16) {
+  if (!reachMap || !Array.isArray(reachMap.reachable)) return null;
+  const cols = Number(reachMap.cols);
+  const rows = Number(reachMap.rows);
+  const step = Number(reachMap.step_mm);
+  const xMin = Number(reachMap.x_min);
+  const xMax = Number(reachMap.x_max);
+  const yMin = Number(reachMap.y_min);
+  const yMax = Number(reachMap.y_max);
+  const spanX = xMax - xMin;
+  const spanY = yMax - yMin;
+  if (!(spanX > 0 && spanY > 0 && cols > 0 && rows > 0 && step > 0)) return null;
+  const px = Math.max(1, Number(pxPerCell) || 16);
+  return {
+    cols,
+    rows,
+    step,
+    xMin,
+    xMax,
+    yMin,
+    yMax,
+    spanX,
+    spanY,
+    width: Math.max(1, Math.round((spanX / step) * px)),
+    height: Math.max(1, Math.round((spanY / step) * px)),
+  };
+}
+
+export function computeIkOverlayCellRect(col, row, reachMap, metrics = null) {
+  const m = metrics || computeIkOverlayMetrics(reachMap);
+  if (!m) return null;
+  const x0 = m.xMin + col * m.step;
+  const x1 = Math.min(m.xMax, x0 + m.step);
+  const y0 = m.yMin + row * m.step;
+  const y1 = Math.min(m.yMax, y0 + m.step);
+  const px0 = ((x0 - m.xMin) / m.spanX) * m.width;
+  const px1 = ((x1 - m.xMin) / m.spanX) * m.width;
+  const py0 = ((m.yMax - y1) / m.spanY) * m.height;
+  const py1 = ((m.yMax - y0) / m.spanY) * m.height;
+  return {
+    x: px0,
+    y: py0,
+    w: Math.max(0, px1 - px0),
+    h: Math.max(0, py1 - py0),
+  };
+}
+
+export function resolveGripperJawHalfGapMm(
+  gripperShape,
+  { heldObjectId = null, heldObjectShortMm = null, gripperOpen = true } = {},
+) {
+  const openHalf = Number(gripperShape?.open_mm ?? 70) / 2;
+  const closedHalf = Number(gripperShape?.closed_mm ?? 10) / 2;
+  if (heldObjectId) {
+    const objShort = Number(heldObjectShortMm);
+    const desired = Number.isFinite(objShort) && objShort > 0 ? objShort / 2 : closedHalf;
+    return Math.min(openHalf, Math.max(closedHalf, desired));
+  }
+  return gripperOpen === false ? closedHalf : openHalf;
+}
+
+export function createJogAnimController() {
+  let anim = null;
+  return {
+    start({ path, startedMs = 0, durationMs = 200, heldId = null, finalPatch = null } = {}) {
+      if (!Array.isArray(path) || path.length < 2) {
+        anim = null;
+        return false;
+      }
+      anim = {
+        path: path.map((q) => q.slice(0, 6).map(Number)),
+        startedMs: Number(startedMs) || 0,
+        durationMs: Math.max(0, Number(durationMs) || 0),
+        heldId,
+        finalPatch,
+      };
+      return true;
+    },
+    cancel() {
+      anim = null;
+    },
+    isActive() {
+      return anim !== null;
+    },
+    step(nowMs) {
+      if (!anim) return { active: false, done: false, joints: null, heldId: null, finalPatch: null };
+      const elapsed = Math.max(0, Number(nowMs) - anim.startedMs);
+      const frac = anim.durationMs > 0 ? Math.min(1, elapsed / anim.durationMs) : 1;
+      const eased = 1 - Math.pow(1 - frac, 3);
+      const path = anim.path;
+      const maxIdx = path.length - 1;
+      const fIdx = eased * maxIdx;
+      const i0 = Math.min(maxIdx, Math.floor(fIdx));
+      const i1 = Math.min(maxIdx, Math.ceil(fIdx));
+      const t = fIdx - i0;
+      const joints = path[i0].map((v, k) => v + (path[i1][k] - v) * t);
+      const heldId = anim.heldId;
+      if (frac >= 1) {
+        const finalPatch = anim.finalPatch;
+        anim = null;
+        return { active: false, done: true, joints, heldId, finalPatch };
+      }
+      return { active: true, done: false, joints, heldId, finalPatch: null };
+    },
+  };
+}
+
+export function resolveJogResponseState(res) {
+  if (!res || typeof res !== "object") {
+    const reason = "로봇 제어 응답을 받지 못했습니다.";
+    return {
+      kind: "error",
+      plan: { ok: false, status: "blocked", collision: false, colliding_obstacles: [], collision_point: null, reason },
+      shouldShowDraft: false,
+      statusLabel: "응답 없음",
+      reason,
+      activeTask: null,
+    };
+  }
+  if (!res.ok) {
+    const srcPlan = res.plan && typeof res.plan === "object" ? res.plan : null;
+    const collision = Boolean(res.collision || srcPlan?.collision);
+    const colliding = Array.isArray(res.colliding_obstacles) && res.colliding_obstacles.length
+      ? res.colliding_obstacles
+      : (Array.isArray(srcPlan?.colliding_obstacles) ? srcPlan.colliding_obstacles : []);
+    const collisionPoint = res.collision_point || srcPlan?.collision_point || null;
+    const reason = res.reason || srcPlan?.reason || "이동할 수 없는 자세입니다.";
+    const plan = srcPlan
+      ? { ...srcPlan, ok: false, collision, colliding_obstacles: colliding, collision_point: collisionPoint, reason }
+      : { ok: false, status: "blocked", collision, colliding_obstacles: colliding, collision_point: collisionPoint, reason };
+    return {
+      kind: "error",
+      plan,
+      shouldShowDraft: Boolean(srcPlan || collision || collisionPoint),
+      statusLabel: collision ? "충돌 차단" : "도달 불가",
+      reason,
+      activeTask: null,
+    };
+  }
+  if (res.requires_confirm && res.plan) {
+    const safePath = Array.isArray(res.plan.safe_path) ? res.plan.safe_path : [];
+    const lastWp = safePath.length ? safePath[safePath.length - 1] : null;
+    const rawTarget = res.target && typeof res.target === "object" ? res.target : lastWp;
+    const target = rawTarget && Number.isFinite(Number(rawTarget.x_mm)) && Number.isFinite(Number(rawTarget.y_mm)) && Number.isFinite(Number(rawTarget.z_mm))
+      ? {
+          x_mm: Number(rawTarget.x_mm),
+          y_mm: Number(rawTarget.y_mm),
+          z_mm: Number(rawTarget.z_mm),
+          ...(Number.isFinite(Number(rawTarget.rx_deg)) ? { rx_deg: Number(rawTarget.rx_deg) } : {}),
+          ...(Number.isFinite(Number(rawTarget.ry_deg)) ? { ry_deg: Number(rawTarget.ry_deg) } : {}),
+          ...(Number.isFinite(Number(rawTarget.rz_deg)) ? { rz_deg: Number(rawTarget.rz_deg) } : {}),
+        }
+      : null;
+    return {
+      kind: "preview",
+      plan: res.plan,
+      shouldShowDraft: true,
+      statusLabel: "안전 미리보기",
+      reason: res.reason || "",
+      activeTask: { action: "direct_move", ...(target ? { target } : {}), via_points: [] },
+    };
+  }
+  return {
+    kind: "applied",
+    plan: null,
+    shouldShowDraft: false,
+    statusLabel: "조그 이동 완료",
+    reason: "",
+    activeTask: null,
+  };
+}
+
+export function clampObstacleNumericPatch(obs, patch, workspaceBox) {
+  const b = getWorkspaceBounds(workspaceBox);
+  const spanX = Math.max(20, b.x1 - b.x0);
+  const spanY = Math.max(20, b.y1 - b.y0);
+  const kind = obs?.kind === "cylinder" ? "cylinder" : "box";
+
+  const pickNum = (key, fallback) => {
+    const raw = patch && Object.prototype.hasOwnProperty.call(patch, key) ? toFiniteNumber(patch[key]) : NaN;
+    if (Number.isFinite(raw)) return raw;
+    const prev = toFiniteNumber(obs?.[key]);
+    return Number.isFinite(prev) ? prev : fallback;
+  };
+
+  let wx = clamp(pickNum("width_x_mm", 80), 20, kind === "cylinder" ? Math.min(spanX, spanY) : spanX);
+  let wy = kind === "cylinder" ? wx : clamp(pickNum("width_y_mm", 80), 20, spanY);
+  const h = Math.round(clamp(pickNum("height_mm", 60), 10, 350));
+  const yaw = round1(clamp(pickNum("yaw_deg", 0), -180, 180));
+
+  let hx;
+  let hy;
+  if (kind === "cylinder") {
+    hx = wx * 0.5;
+    hy = wx * 0.5;
+  } else {
+    const rad = (yaw * Math.PI) / 180;
+    const c = Math.abs(Math.cos(rad));
+    const s = Math.abs(Math.sin(rad));
+    hx = 0.5 * (wx * c + wy * s);
+    hy = 0.5 * (wx * s + wy * c);
+  }
+
+  const cx = round1(clamp(pickNum("x_mm", (b.x0 + b.x1) * 0.5), b.x0 + hx, b.x1 - hx));
+  const cy = round1(clamp(pickNum("y_mm", (b.y0 + b.y1) * 0.5), b.y0 + hy, b.y1 - hy));
+
+  return {
+    ...obs,
+    kind,
+    x_mm: cx,
+    y_mm: cy,
+    width_x_mm: round1(wx),
+    width_y_mm: round1(wy),
+    height_mm: h,
+    yaw_deg: yaw,
+  };
+}
+
+export function resolveGoDispatch({
+  pausedConfirmToken = null,
+  draftPlan = null,
+  activeTask = null,
+  loopMode = "fixed_sequence",
+  macroSteps = [],
+  repeatCount = 1,
+  repeatInfinite = false,
+  autoDest = null,
+} = {}) {
+  if (pausedConfirmToken) {
+    const pausedEditFailed = Boolean(draftPlan && draftPlan.ok === false);
+    return {
+      kind: "resume",
+      label: "새 경로 확정 · 이어가기",
+      runnable: !pausedEditFailed,
+    };
+  }
+
+  if (draftPlan && draftPlan.ok && draftPlan.token && activeTask?.action !== "macro") {
+    let label = "로봇 이동 실행 (1회)";
+    if (activeTask?.action === "home") label = "홈 자세 이동 실행";
+    else if (draftPlan.status === "detour_proposed") label = "우회 경로 확정 · 이동";
+    return {
+      kind: "draft",
+      label,
+      runnable: true,
+    };
+  }
+
+  if (loopMode === "auto_remaining" && autoDest) {
+    return {
+      kind: "auto_remaining",
+      label: "자동 수거 실행",
+      runnable: true,
+    };
+  }
+
+  if (loopMode === "fixed_sequence" && Array.isArray(macroSteps) && macroSteps.length > 0) {
+    const repLabel = repeatInfinite ? "무한" : `${Math.max(1, Number(repeatCount) || 1)}회`;
+    return {
+      kind: "fixed_sequence",
+      label: `작업 순서 실행 (${macroSteps.length}단계 × ${repLabel})`,
+      runnable: true,
+    };
+  }
+
+  if (draftPlan && draftPlan.ok && draftPlan.token) {
+    return {
+      kind: "draft",
+      label: draftPlan.status === "detour_proposed" ? "우회 경로 확정 · 이동" : "로봇 이동 실행",
+      runnable: true,
+    };
+  }
+
+  return {
+    kind: "none",
+    label: "로봇 이동 실행",
+    runnable: false,
+  };
+}
+
+export function shouldStopBeforeAutoExecute({ real = false, plan = null } = {}) {
+  if (!plan || !plan.ok) return true;
+  if (real) return true;
+  if (plan.status === "detour_proposed") return true;
+  return false;
+}
+
+export function canDeleteSelectedObstacleOnKey({
+  key = "",
+  activeTag = "",
+  isContentEditable = false,
+  hasOpenDialog = false,
+  operatorHidden = false,
+  hasModifier = false,
+  isComposing = false,
+  selectedObstacle = null,
+} = {}) {
+  if (key !== "Delete" && key !== "Backspace") return false;
+  if (operatorHidden || hasModifier || isComposing) return false;
+  if (hasOpenDialog || isContentEditable) return false;
+  const tag = String(activeTag || "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return false;
+  if (!selectedObstacle || selectedObstacle.source !== "manual") return false;
+  return true;
+}

@@ -9,8 +9,12 @@ import { initOperatorUI } from "./twin/operator_ui.js";
 import {
   classifyDraftPlanAlert,
   computeHeldCenterZ,
+  computeIkOverlayCellRect,
+  computeIkOverlayMetrics,
   computeObjectZBase,
   computeSegmentArrowSpecs,
+  createJogAnimController,
+  resolveGripperJawHalfGapMm,
   selectSequentialPathBadges,
   stepJointsLerp,
 } from "./twin/scene_helpers.js";
@@ -82,6 +86,7 @@ controls.enableZoom = true;  // 전체 화면 작업자 스테이지는 페이�
 
 // ---- 장면 레이어 그룹 ----
 const worldGroup = new THREE.Group();
+const ikReachGroup = new THREE.Group();
 const precisionGridGroup = new THREE.Group();
 precisionGridGroup.visible = false;
 const robotLinksGroup = new THREE.Group();  // model.links 캐시 전용 (리빌드 시 dispose 금지)
@@ -95,6 +100,7 @@ const nearOnlyGroup = new THREE.Group();
 const savedPlacesGroup = new THREE.Group();
 scene.add(
   worldGroup,
+  ikReachGroup,
   precisionGridGroup,
   robotLinksGroup,
   robotAttachGroup,
@@ -159,7 +165,9 @@ let liveHeldCarryDz = 17;
 const PRECISION_GRID_MM = 5;
 const PRECISION_GRID_MAJOR_MM = 50;
 let precisionGridEnabled = false;
+let ikReachVisible = true;
 let isRunning = false;
+const jogAnimCtrl = createJogAnimController();
 
 const COORD_KIND_LABELS = {
   object: "물체",
@@ -521,6 +529,88 @@ function buildPrecisionGrid(d, z0) {
     label("X", new THREE.Vector3(x1 + 26, y0 - 26, gz + 2), "#0f6c80", 11, tickOpts),
     label("Y", new THREE.Vector3(x0 - 30, y1 + 24, gz + 2), "#0f6c80", 11, tickOpts),
   );
+}
+
+function buildIkReachOverlay(d, z0) {
+  disposeGroup(ikReachGroup);
+  ikReachGroup.visible = ikReachVisible;
+  const rmap = d?.ik_reach_map;
+  const metrics = computeIkOverlayMetrics(rmap, 16);
+  if (!metrics) return;
+  const { cols, rows, xMin, xMax, yMin, yMax, spanX, spanY, width: w, height: h } = metrics;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+
+  // Diagonal red hatch pattern for unreachable cells
+  const hatch = document.createElement("canvas");
+  hatch.width = 16;
+  hatch.height = 16;
+  const hctx = hatch.getContext("2d");
+  hctx.fillStyle = "rgba(220, 38, 38, 0.14)";
+  hctx.fillRect(0, 0, 16, 16);
+  hctx.strokeStyle = "rgba(220, 38, 38, 0.34)";
+  hctx.lineWidth = 2.2;
+  hctx.beginPath();
+  hctx.moveTo(-4, 16);
+  hctx.lineTo(16, -4);
+  hctx.moveTo(4, 24);
+  hctx.lineTo(24, 4);
+  hctx.stroke();
+  const pattern = ctx.createPattern(hatch, "repeat");
+
+  const isUnreach = (c, r) => {
+    if (c < 0 || c >= cols || r < 0 || r >= rows) return false;
+    return Number(rmap.reachable[r * cols + c]) === 0;
+  };
+
+  // Each cell (c, r) maps to its exact clipped world span so overlay aligns 1:1 with isPointReachableInMap
+  ctx.fillStyle = pattern;
+  for (let r = 0; r < rows; r += 1) {
+    for (let c = 0; c < cols; c += 1) {
+      if (!isUnreach(c, r)) continue;
+      const rect = computeIkOverlayCellRect(c, r, rmap, metrics);
+      if (rect && rect.w > 0 && rect.h > 0) {
+        ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+      }
+    }
+  }
+
+  // Crisp boundary stroke along edges separating unreachable (0) from reachable (1) cells
+  ctx.strokeStyle = "rgba(220, 38, 38, 0.72)";
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  for (let r = 0; r < rows; r += 1) {
+    for (let c = 0; c < cols; c += 1) {
+      if (!isUnreach(c, r)) continue;
+      const rect = computeIkOverlayCellRect(c, r, rmap, metrics);
+      if (!rect || rect.w <= 0 || rect.h <= 0) continue;
+      const { x: cx, y: cy, w: cw, h: ch } = rect;
+      if (c > 0 && !isUnreach(c - 1, r)) { ctx.moveTo(cx, cy); ctx.lineTo(cx, cy + ch); }
+      if (c < cols - 1 && !isUnreach(c + 1, r)) { ctx.moveTo(cx + cw, cy); ctx.lineTo(cx + cw, cy + ch); }
+      if (r < rows - 1 && !isUnreach(c, r + 1)) { ctx.moveTo(cx, cy); ctx.lineTo(cx + cw, cy); }
+      if (r > 0 && !isUnreach(c, r - 1)) { ctx.moveTo(cx, cy + ch); ctx.lineTo(cx + cw, cy + ch); }
+    }
+  }
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  const plane = new THREE.Mesh(
+    new THREE.PlaneGeometry(spanX, spanY),
+    new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  plane.position.set((xMin + xMax) * 0.5, (yMin + yMax) * 0.5, z0 + 0.5);
+  plane.renderOrder = 1;
+  ikReachGroup.add(plane);
 }
 
 async function loadModel() {
@@ -1429,7 +1519,7 @@ function refreshPlaybackControls() {
   const hasFrames = playbackFrames.length > 0;
   if (playBtn) {
     playBtn.disabled = !hasFrames;
-    playBtn.textContent = playing ? "⏸ 일시정지" : "▶ 재생";
+    playBtn.textContent = playing ? "일시정지" : "재생";
   }
   if (scrubInput) {
     scrubInput.disabled = !hasFrames;
@@ -1446,10 +1536,11 @@ function rebuildPlaybackFrames() {
   refreshPlaybackControls();
 }
 
-// ---- 통합 애니메이션 루프 (재생·관절 보간·충돌 펄스 중일 때만 실행) ----
+// ---- 통합 애니메이션 루프 (재생·조그·관절 보간·충돌 펄스 중일 때만 실행) ----
 function needsAnimLoop() {
   if (!isStageVisible()) return false;
   if (playing) return true;
+  if (jogAnimCtrl.isActive()) return true;
   if (liveInterpActive && liveTargetJoints && !reducedMotionQuery.matches) return true;
   if ((collidingIds.size > 0 || collisionSphere) && !reducedMotionQuery.matches) return true;
   return false;
@@ -1504,6 +1595,29 @@ function tickAnim(nowMs) {
             speed,
           });
         }
+      }
+    }
+  }
+
+  if (jogAnimCtrl.isActive() && model) {
+    const step = jogAnimCtrl.step(nowMs);
+    if (step.joints) {
+      applyLiveVisualPose(step.joints, step.heldId, "조그 이동", liveHeldCarryDz);
+    }
+    if (step.done) {
+      const donePatch = step.finalPatch;
+      if (donePatch) {
+        applyScenePatch({
+          current_joints: donePatch.current_joints,
+          current_pose: donePatch.current_pose,
+          current_flange_pose: donePatch.current_flange_pose,
+          gripper_open: donePatch.gripper_open,
+          held_object_id: donePatch.held_object_id,
+          objects: donePatch.objects,
+        });
+      }
+      if (typeof callbacks.onRobotPoseUpdated === "function") {
+        callbacks.onRobotPoseUpdated(getCurrentPoseSnapshot());
       }
     }
   }
@@ -1677,6 +1791,8 @@ const gizmo = createGizmoController({
     isRunning,
     gridSnap: precisionGridEnabled,
     gridStepMm: PRECISION_GRID_MM,
+    ikReachMap: data?.ik_reach_map || null,
+    ikReachVisible,
   }),
   callbacks: {
     onRender: render,
@@ -1789,6 +1905,7 @@ async function load(options = {}) {
   }
   drawn += 1;
   const stamp = drawn;
+  jogAnimCtrl.cancel();
   playing = false;
   liveInterpActive = false;
   liveTargetJoints = null;
@@ -1808,6 +1925,7 @@ async function load(options = {}) {
   floorZ = tableZOf(data);
   await loadModel();
   buildWorkspace(data, floorZ);
+  buildIkReachOverlay(data, floorZ);
   buildPrecisionGrid(data, floorZ);
   buildRobotAttachments(data);
   buildCamera(data, floorZ, stamp);
@@ -1861,10 +1979,16 @@ function applyScenePatch(patch = {}) {
   if (patch.table_z_mm !== undefined) {
     data.table_z_mm = patch.table_z_mm;
     floorZ = tableZOf(data);
+    buildIkReachOverlay(data, floorZ);
     buildPrecisionGrid(data, floorZ);
+  }
+  if (patch.ik_reach_map !== undefined) {
+    data.ik_reach_map = patch.ik_reach_map;
+    buildIkReachOverlay(data, floorZ);
   }
   if (patch.current_joints !== undefined) data.current_joints = patch.current_joints;
   if (patch.current_pose !== undefined) data.current_pose = patch.current_pose;
+  if (patch.current_flange_pose !== undefined) data.current_flange_pose = patch.current_flange_pose;
   if (patch.held_object_id !== undefined) data.held_object_id = patch.held_object_id;
   if (patch.held_carry_dz_mm !== undefined) data.held_carry_dz_mm = patch.held_carry_dz_mm;
   if (patch.gripper_open !== undefined) data.gripper_open = patch.gripper_open;
@@ -1946,6 +2070,7 @@ function highlightCollidingObstacles(ids) {
 }
 
 function setDraftPlan(planResult, options = {}) {
+  jogAnimCtrl.cancel();
   playing = false;
   liveInterpActive = false;
   draftPlan = planResult || null;
@@ -1982,6 +2107,7 @@ function setDraftPlan(planResult, options = {}) {
 }
 
 function clearDraftPlan() {
+  jogAnimCtrl.cancel();
   playing = false;
   liveInterpActive = false;
   stopAnimLoop();
@@ -2012,15 +2138,11 @@ function applyLiveVisualPose(q, heldObjectId = null, labelText = null, carryDz =
   if (gripper) {
     const g = gripper.shape;
     const entry = heldObjectId ? heldById.get(String(heldObjectId)) : null;
-    if (heldObjectId) {
-      const targetR = Math.min(
-        g.open_mm / 2,
-        Math.max(g.closed_mm / 2, entry?.obj?.short_mm ? entry.obj.short_mm / 2 : g.closed_mm / 2),
-      );
-      setJaws(targetR);
-    } else {
-      setJaws(g.open_mm / 2);
-    }
+    setJaws(resolveGripperJawHalfGapMm(g, {
+      heldObjectId,
+      heldObjectShortMm: entry?.obj?.short_mm,
+      gripperOpen: data?.gripper_open,
+    }));
   }
   if (heldObjectId && heldById.has(String(heldObjectId))) {
     const entry = heldById.get(String(heldObjectId));
@@ -2044,6 +2166,7 @@ function applyLiveVisualPose(q, heldObjectId = null, labelText = null, carryDz =
 }
 
 function setLiveRobotState(jointsDeg, heldObjectId = null, labelText = null, carryDzMm = null) {
+  jogAnimCtrl.cancel();
   if (playing) return;
   const nextHeld = heldObjectId !== null && heldObjectId !== undefined && heldObjectId !== ""
     ? String(heldObjectId)
@@ -2078,6 +2201,7 @@ function setLiveRobotState(jointsDeg, heldObjectId = null, labelText = null, car
 }
 
 function playPlan(speedMultiplier) {
+  jogAnimCtrl.cancel();
   if (typeof speedMultiplier === "number" && speedMultiplier > 0) {
     const exactIdx = SPEEDS.indexOf(speedMultiplier);
     if (exactIdx >= 0) speedIdx = exactIdx;
@@ -2106,6 +2230,7 @@ function pausePlan() {
 }
 
 function scrubPlan(fraction0to1) {
+  jogAnimCtrl.cancel();
   if (!playbackFrames.length) rebuildPlaybackFrames();
   if (!playbackFrames.length) return;
   liveInterpActive = false;
@@ -2166,6 +2291,59 @@ function setPrecisionGrid(enabled) {
 
 function isPrecisionGridEnabled() {
   return precisionGridEnabled;
+}
+
+function setIkReachVisible(enabled) {
+  ikReachVisible = Boolean(enabled);
+  ikReachGroup.visible = ikReachVisible;
+  if (ikReachVisible && data && ikReachGroup.children.length === 0) {
+    buildIkReachOverlay(data, floorZ);
+  }
+  render();
+}
+
+function isIkReachVisible() {
+  return ikReachVisible;
+}
+
+function getCurrentPoseSnapshot() {
+  if (!data) return null;
+  return {
+    current_joints: Array.isArray(liveDisplayJoints) ? [...liveDisplayJoints] : (data.current_joints || data.home_joints || null),
+    current_pose: data.current_pose || null,
+    current_flange_pose: data.current_flange_pose || null,
+    gripper_open: data.gripper_open !== false,
+    tool_offset_mm: Number(data.tool_offset_mm || 0),
+  };
+}
+
+function animateJogJoints(pathJoints, finalPatch = null) {
+  playing = false;
+  liveInterpActive = false;
+  if (finalPatch && data) {
+    if (finalPatch.current_joints !== undefined) data.current_joints = finalPatch.current_joints;
+    if (finalPatch.current_pose !== undefined) data.current_pose = finalPatch.current_pose;
+    if (finalPatch.current_flange_pose !== undefined) data.current_flange_pose = finalPatch.current_flange_pose;
+    if (finalPatch.gripper_open !== undefined) data.gripper_open = finalPatch.gripper_open;
+    if (finalPatch.held_object_id !== undefined) data.held_object_id = finalPatch.held_object_id;
+  }
+  if (!Array.isArray(pathJoints) || pathJoints.length < 2 || !model || reducedMotionQuery.matches) {
+    jogAnimCtrl.cancel();
+    if (finalPatch) applyScenePatch(finalPatch);
+    if (typeof callbacks.onRobotPoseUpdated === "function") {
+      callbacks.onRobotPoseUpdated(getCurrentPoseSnapshot());
+    }
+    return;
+  }
+  const durationMs = Math.min(460, Math.max(180, pathJoints.length * 16));
+  jogAnimCtrl.start({
+    path: pathJoints,
+    startedMs: performance.now(),
+    durationMs,
+    heldId: finalPatch?.held_object_id ?? liveHeldId,
+    finalPatch,
+  });
+  ensureAnimLoop();
 }
 
 // ---- 기본 UI 이벤트 연결 ----
@@ -2240,6 +2418,10 @@ export const twinScene = {
   setRunningState,
   setPrecisionGrid,
   isPrecisionGridEnabled,
+  setIkReachVisible,
+  isIkReachVisible,
+  animateJogJoints,
+  getCurrentPoseSnapshot,
   setViewAll,
   setViewTop,
   playPlan,

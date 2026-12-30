@@ -9,6 +9,7 @@
 import * as THREE from "three";
 import {
   computeObjectZBase,
+  isPointReachableInMap,
   resolveActiveZTargetInfo,
   snapAndClampPoint3D,
   snapValueToGrid,
@@ -403,11 +404,12 @@ export function createGizmoController({
   const zBaseRing = buildRingLine(14, GIZMO_COLORS.zArrow, 28, 0);
   zBaseRing.renderOrder = 21;
   // Raycaster는 visible=false를 건너뛰므로 opacity:0 + depthWrite:false 히트 메쉬를 사용한다.
+  // 장애물 윗면(z=0)과 겹치지 않도록 z=+16..+106 구간으로 분리한다.
   const zHitMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(24, 24, 108, 12).rotateX(Math.PI / 2),
+    new THREE.CylinderGeometry(20, 20, 90, 12).rotateX(Math.PI / 2),
     new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, depthTest: false }),
   );
-  zHitMesh.position.z = 42;
+  zHitMesh.position.z = 61;
   zHitMesh.userData.gizmoHandle = "z_arrow";
 
   const zDropGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -10)]);
@@ -774,10 +776,10 @@ export function createGizmoController({
     obsOutlineBox.scale.set(wx + 4, wy + 4, h + 2);
     obsOutlineBox.position.set(0, 0, h * 0.5);
 
-    const handleZ = Math.max(4, h * 0.5);
-    obsMoveHit.position.set(0, 0, handleZ);
-    obsMoveRing.position.set(0, 0, h + 2);
-    obsMoveCross.position.set(0, 0, h + 2);
+    const topZ = h + 2;
+    obsMoveHit.position.set(0, 0, topZ);
+    obsMoveRing.position.set(0, 0, topZ);
+    obsMoveCross.position.set(0, 0, topZ);
 
     const isCyl = obs.kind === "cylinder";
     const r = wx * 0.5;
@@ -785,7 +787,7 @@ export function createGizmoController({
       ? [[r, 0], [0, r], [-r, 0], [0, -r]]
       : [[-wx * 0.5, -wy * 0.5], [wx * 0.5, -wy * 0.5], [wx * 0.5, wy * 0.5], [-wx * 0.5, wy * 0.5]];
     cornerHandles.forEach(({ holder }, idx) => {
-      holder.position.set(pts[idx][0], pts[idx][1], 8);
+      holder.position.set(pts[idx][0], pts[idx][1], topZ);
     });
   }
 
@@ -1170,9 +1172,17 @@ export function createGizmoController({
         const fHit = intersectTable(tableZ);
         if (fHit) {
           const cl = snapClampXYWithContext(fHit.x, fHit.y, ws, c);
-          showFloorReticleAt(cl.x, cl.y, tableZ, snapTag("바닥에 놓기", cl.snapped), GIZMO_COLORS.floorReticle, cl.snapped);
+          const reachable = c.ikReachVisible === false || isPointReachableInMap(cl.x, cl.y, c.ikReachMap);
+          showFloorReticleAt(
+            cl.x,
+            cl.y,
+            tableZ,
+            reachable ? snapTag("바닥에 놓기", cl.snapped) : "도달 불가 구역",
+            reachable ? GIZMO_COLORS.floorReticle : GIZMO_COLORS.clamp,
+            cl.snapped,
+          );
           showClampIndicator(cl, tableZ);
-          domElement.style.cursor = "crosshair";
+          domElement.style.cursor = reachable ? "crosshair" : "not-allowed";
           emitCursorCoords("floor", cl.x, cl.y, tableZ, cl.snapped, ev);
           hoverDirty = true;
           reqRender();
@@ -1199,9 +1209,17 @@ export function createGizmoController({
         const fHit = intersectTable(tableZ);
         if (fHit) {
           const cl = snapClampXYWithContext(fHit.x, fHit.y, ws, c);
-          showFloorReticleAt(cl.x, cl.y, tableZ, snapTag("여기로 이동", cl.snapped), GIZMO_COLORS.direct, cl.snapped);
+          const reachable = c.ikReachVisible === false || isPointReachableInMap(cl.x, cl.y, c.ikReachMap);
+          showFloorReticleAt(
+            cl.x,
+            cl.y,
+            tableZ,
+            reachable ? snapTag("여기로 이동", cl.snapped) : "도달 불가 구역",
+            reachable ? GIZMO_COLORS.direct : GIZMO_COLORS.clamp,
+            cl.snapped,
+          );
           showClampIndicator(cl, tableZ);
-          domElement.style.cursor = "crosshair";
+          domElement.style.cursor = reachable ? "crosshair" : "not-allowed";
           emitCursorCoords("floor", cl.x, cl.y, tableZ, cl.snapped, ev);
         } else {
           clearCursorCoords();
@@ -1271,7 +1289,7 @@ export function createGizmoController({
       const oHit = findHitObstacle(obsMeshes);
       if (oHit) {
         const obs = oHit.obs;
-        domElement.style.cursor = obs.source === "manual" ? "pointer" : "grab";
+        domElement.style.cursor = obs.source === "manual" ? "move" : "pointer";
         emitCursorCoords("obstacle", obs.x_mm, obs.y_mm, Number(obs.z_base_mm ?? tableZ) + Number(obs.height_mm ?? 60), false, ev);
       } else {
         domElement.style.cursor = "grab";
@@ -1404,6 +1422,11 @@ export function createGizmoController({
     }
 
     if (activeDrag.type === "obs_move") {
+      if (activeDrag.pendingBodyDrag && !activeDrag.hasDragged) {
+        const distPx = Math.hypot(ev.clientX - activeDrag.startClientX, ev.clientY - activeDrag.startClientY);
+        if (distPx <= DRAG_START_PX) return;
+        activeDrag.hasDragged = true;
+      }
       const fHit = intersectTable(activeDrag.planeZ);
       if (!fHit) return;
       const snapped = Boolean(c.gridSnap);
@@ -1417,6 +1440,7 @@ export function createGizmoController({
         ws,
       );
       activeDrag.currentObs = obs;
+      activeDrag.hasDragged = true;
       showClampIndicator(clampInfo, obs.z_base_mm);
       showObstacleHandles(obs);
       showZArrowAt(obs.x_mm, obs.y_mm, obs.z_base_mm + obs.height_mm, tableZ, `높이 ${Math.round(obs.height_mm)} mm`, false);
@@ -1545,7 +1569,9 @@ export function createGizmoController({
         }
       }
     } else if ((drag.type === "obs_move" || drag.type === "obs_resize") && drag.currentObs) {
-      if (typeof callbacks.onObstacleCommit === "function") callbacks.onObstacleCommit(drag.currentObs);
+      if (!drag.pendingBodyDrag || drag.hasDragged) {
+        if (typeof callbacks.onObstacleCommit === "function") callbacks.onObstacleCommit(drag.currentObs);
+      }
     }
 
     sync();
@@ -1733,7 +1759,39 @@ export function createGizmoController({
       }
     }
 
-    // 5) add_box / add_cylinder: 바닥에서 드래그로 밑면 그리기
+    // 5) edit 모드: 수동 장애물 본체 직접 클릭·드래그로 즉시 선택 + XY 이동
+    if (mode === "edit" && !c.isRunning) {
+      const obsMeshes = Array.isArray(c.obstacleMeshes) ? c.obstacleMeshes : [];
+      const oHit = findHitObstacle(obsMeshes);
+      if (oHit && oHit.obs && oHit.obs.source === "manual") {
+        const obs = oHit.obs;
+        if (typeof callbacks.onSelectObstacle === "function") callbacks.onSelectObstacle(obs.id);
+        const planeZ = Number(obs.z_base_mm || tableZ);
+        const fHit = intersectTable(planeZ);
+        if (fHit) {
+          ev.stopImmediatePropagation();
+          showObstacleHandles(obs);
+          showZArrowAt(obs.x_mm, obs.y_mm, planeZ + Number(obs.height_mm || DEFAULT_OBS_H), tableZ, `높이 ${Math.round(Number(obs.height_mm || DEFAULT_OBS_H))} mm`, false);
+          startDrag({
+            type: "obs_move",
+            obs: { ...obs },
+            origObs: { ...obs },
+            currentObs: { ...obs },
+            planeZ,
+            grabOffsetX: obs.x_mm - fHit.x,
+            grabOffsetY: obs.y_mm - fHit.y,
+            pendingBodyDrag: true,
+            hasDragged: false,
+            startClientX: ev.clientX,
+            startClientY: ev.clientY,
+          }, ev.pointerId);
+          reqRender();
+          return;
+        }
+      }
+    }
+
+    // 6) add_box / add_cylinder: 바닥에서 드래그로 밑면 그리기
     if ((mode === "add_box" || mode === "add_cylinder") && !c.isRunning) {
       const fHit = intersectTable(tableZ);
       if (fHit) {

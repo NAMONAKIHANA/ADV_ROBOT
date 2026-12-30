@@ -1,14 +1,23 @@
 // D9 디지털 트윈 — 작업자 HMI 컨트롤러.
-// - 3D 모드 도구막대, Pick&Place / 직접 이동 / 경유점 / 장애물 편집, 매크로·2모드 루프,
-//   3D 플로팅 확인 버튼(✓ / ▲ / ✕), 실행·일시정지·중단 및 run_status 폴링을 연결한다.
-// - 숫자 입력 없이 클릭과 드래그만으로 전체 작업 흐름이 동작한다.
+// - A형 좌측 세로 인덱스 책갈피 3탭(로봇 / 장애물 / 작업)
+// - 로봇 탭: 실시간 플랜지 좌표(X~Rz) & 관절각(J1~J6), 조그(−/+) & 직접 수치 이동(/api/twin/jog), 그리퍼·홈 제어
+// - 장애물 탭: 선택 장애물 수치 편집·즉시 삭제(Del/Backspace), 본체 드래그 동기화, 스크롤 목록
+// - 작업 탭: 순서 작업(큐+반복) / 자동 수거, 하단 공통 실행 바 우선순위 및 안전 게이트
 
-import { classifyDraftPlanAlert } from "./scene_helpers.js";
+import {
+  canDeleteSelectedObstacleOnKey,
+  clampObstacleNumericPatch,
+  classifyDraftPlanAlert,
+  resolveGoDispatch,
+  resolveJogResponseState,
+  shouldStopBeforeAutoExecute,
+} from "./scene_helpers.js";
 
 const POLL_RUNNING_MS = 60;
 const POLL_PAUSED_MS = 250;
 const CONTINUOUS_REPEAT_COUNT = 9999;
 const MAX_SEEDED_VIA_POINTS = 4;
+const SVG_NS = "http://www.w3.org/2000/svg";
 
 const COORD_KIND_LABELS = {
   object: "물체",
@@ -19,22 +28,14 @@ const COORD_KIND_LABELS = {
   direct: "이동 목표",
 };
 
-const GUIDE_TITLES = {
-  pick_place: "물체 옮기기",
-  direct_move: "직접 이동",
-  via_point: "경유점 수정",
-  add_box: "상자 장애물 추가",
-  add_cylinder: "원기둥 장애물 추가",
-  edit: "장애물 선택 · 편집",
-};
+const VALID_TOOLS = ["pick_place", "direct_move", "via_point", "add_box", "add_cylinder", "edit"];
+const VALID_SIDEBAR_TABS = ["robot", "obstacles", "task"];
 
-const VALID_TOOLS = Object.keys(GUIDE_TITLES);
-
-const CONFIRM_APPROVE_TITLE = "새 경로 확정";
-const CONFIRM_APPROVE_BODY = "이 새로운 경로를 확정하고 작업을 이어서 하시겠습니까?";
+const CONFIRM_APPROVE_TITLE = "경로 실행 확인";
+const CONFIRM_APPROVE_BODY = "이 경로를 확정하고 로봇 이동을 진행하시겠습니까?";
 const CONFIRM_CANCEL_TITLE = "작업 취소";
 const CONFIRM_CANCEL_BODY = "현재 경로를 취소하고 작업을 정지하시겠습니까?";
-const VIA_EDIT_HINT = "경유점의 4방향 화살표를 드래그해 경로를 수정하세요";
+const VIA_EDIT_HINT = "경유점의 4방향 화살표를 드래그해 경로를 수정하세요.";
 
 function $(selector, root = document) {
   return root ? root.querySelector(selector) : null;
@@ -45,6 +46,16 @@ function el(tag, props = {}, ...children) {
   Object.assign(node, props);
   node.append(...children.filter((c) => c !== null && c !== undefined));
   return node;
+}
+
+function svgIcon(id) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "ic");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS(SVG_NS, "use");
+  use.setAttribute("href", `#${id}`);
+  svg.append(use);
+  return svg;
 }
 
 function deepClone(value) {
@@ -154,7 +165,7 @@ export function extractEditableViaPoints(plan, stepIndex = null) {
 
 function describePlaceSurface(place) {
   if (!place) return "미지정";
-  if (place.landing_obstacle_id) return `장애물 윗면 (${place.landing_obstacle_id})`;
+  if (place.landing_obstacle_id) return `장애물 위 (${place.landing_obstacle_id})`;
   return "작업대 바닥";
 }
 
@@ -162,9 +173,10 @@ function stepLabel(step, index) {
   if (!step) return `${index + 1}단계`;
   if (step.action === "pick_place") {
     const cls = step.object?.class || "물체";
-    const id = step.object_id || step.object?.id || "";
-    const dest = step.place?.landing_obstacle_id ? "장애물 위" : "바닥";
-    return `${cls}${id ? ` (${id})` : ""} → ${dest}`;
+    const dest = step.place?.landing_obstacle_id
+      ? "장애물 위"
+      : `바닥 (${Math.round(step.place?.x_mm ?? 0)}, ${Math.round(step.place?.y_mm ?? 0)})`;
+    return `${cls} → ${dest}`;
   }
   if (step.action === "direct_move") {
     const gripText = step.gripper_action === "open" ? " · 열기" : step.gripper_action === "close" ? " · 닫기" : "";
@@ -205,6 +217,8 @@ export function initOperatorUI(twinScene) {
   const dom = {
     toolBtns: Array.from(document.querySelectorAll("[data-twin-tool]")),
     scanBtn: $("#twin-scan"),
+    ikToggleBtn: $("#twin-ik-toggle"),
+    ikLegend: $("#twin-ik-legend"),
     gridToggleBtn: $("#twin-grid-toggle"),
     homeBtn: $("#twin-home-btn"),
     simResetBtn: $("#twin-sim-reset"),
@@ -214,8 +228,37 @@ export function initOperatorUI(twinScene) {
     statusPill: $("#twin-status-pill"),
     movingBanner: $("#moving"),
 
-    guideTitle: $("#op-guide-title"),
-    guideText: $("#op-guide-text"),
+    // 책갈피 탭 & 헤더
+    bmTabs: Array.from(document.querySelectorAll("[data-sidebar-tab]")),
+    bmPanes: Array.from(document.querySelectorAll("[data-sidebar-pane]")),
+    panelTitle: $("#bm-panel-title"),
+    panelMeta: $("#bm-panel-meta"),
+    syncPoseBtn: $("#op-sync-pose"),
+    obstacleCount: $("#op-obstacle-count"),
+    taskCount: $("#op-task-count"),
+
+    // 경고 배너
+    collisionCard: $("#op-collision-card"),
+    collisionTitle: $("#op-collision-title"),
+    collisionBody: $("#op-collision-body"),
+    detourSummary: $("#op-detour-summary"),
+
+    // 로봇 탭
+    jogModeBtns: Array.from(document.querySelectorAll("[data-jog-mode]")),
+    jogSecLabel: $("#jog-sec-label"),
+    jogStepBtns: Array.from(document.querySelectorAll("[data-jog-step]")),
+    jogCartRows: $("#jog-cart-rows"),
+    jogJointRows: $("#jog-joint-rows"),
+    jogBtns: Array.from(document.querySelectorAll("[data-jog-axis]")),
+    flangeInputs: Array.from(document.querySelectorAll("[data-flange-input]")),
+    jointInputs: Array.from(document.querySelectorAll("[data-joint-input]")),
+    jogApplyBtn: $("#op-jog-apply"),
+    jogHomeBtn: $("#op-jog-home"),
+    subTeleLabel: $("#sub-tele-label"),
+    subTeleGrid: $("#op-sub-telemetry"),
+    gripStateBadge: $("#op-gripper-state-badge"),
+    gripOpenBtn: $("#op-grip-open"),
+    gripCloseBtn: $("#op-grip-close"),
     coordKind: $("#op-coord-kind"),
     coordSnap: $("#op-coord-snap"),
     coordX: $("#op-coord-x"),
@@ -226,22 +269,42 @@ export function initOperatorUI(twinScene) {
     viaBar: $("#op-via-bar"),
     viaCount: $("#op-via-count"),
     viaClearBtn: $("#op-via-clear"),
-    addMacroBtn: $("#op-add-macro"),
 
+    // 장애물 탭
+    obsInspector: $("#op-obs-inspector"),
+    obsEmptySel: $("#op-obs-empty-sel"),
+    obsSelName: $("#op-obs-sel-name"),
+    obsDeleteSelBtn: $("#op-obs-delete-sel"),
+    obsInX: $("#obs-in-x"),
+    obsInY: $("#obs-in-y"),
+    obsInH: $("#obs-in-h"),
+    obsInWx: $("#obs-in-wx"),
+    obsInWy: $("#obs-in-wy"),
+    obsInYaw: $("#obs-in-yaw"),
+    obsLblWx: $("#obs-lbl-wx"),
+    obsFieldWy: $("#obs-field-wy"),
+    obsFieldYaw: $("#obs-field-yaw"),
+    quickAddBoxBtn: $("#op-quick-add-box"),
+    quickAddCylBtn: $("#op-quick-add-cyl"),
+    obstacleList: $("#op-obstacle-list"),
+    obstaclesClearBtn: $("#op-obstacles-clear"),
+
+    // 저장한 놓는 위치 (작업 탭)
     placeCurrent: $("#op-place-current"),
     placeForm: $("#op-place-form"),
     placeName: $("#op-place-name"),
     placeSaveBtn: $("#op-place-save"),
     placeList: $("#op-place-list"),
 
-    collisionCard: $("#op-collision-card"),
-    collisionTitle: $("#op-collision-title"),
-    collisionBody: $("#op-collision-body"),
-    detourSummary: $("#op-detour-summary"),
-
+    // 작업 탭
     loopTabs: Array.from(document.querySelectorAll("[data-loop-mode]")),
     fixedPanel: $("#op-fixed-panel"),
     autoPanel: $("#op-auto-panel"),
+    guideTitle: $("#op-guide-title"),
+    draftBadge: $("#op-draft-badge"),
+    guideText: $("#op-guide-text"),
+    addMacroBtn: $("#op-add-macro"),
+    queueHeading: $("#op-queue-heading"),
     stepList: $("#op-step-list"),
     repeatOneBtn: $("#op-repeat-one"),
     repeatMinusBtn: $("#op-repeat-minus"),
@@ -252,17 +315,16 @@ export function initOperatorUI(twinScene) {
     rescanLoop: $("#op-rescan-loop"),
     simAuto: $("#op-sim-auto"),
     autoSimAuto: $("#op-auto-sim-auto"),
+    autoRemCount: $("#op-auto-rem-count"),
     autoDestLabel: $("#op-auto-dest-label"),
+    autoPreviewBtn: $("#op-auto-preview"),
     previewAllBtn: $("#op-preview-all"),
     clearStepsBtn: $("#op-clear-steps"),
     macroSelect: $("#op-macro-select"),
     macroSaveBtn: $("#op-macro-save"),
     macroDeleteBtn: $("#op-macro-delete"),
 
-    obstacleCount: $("#op-obstacle-count"),
-    obstacleList: $("#op-obstacle-list"),
-    obstaclesClearBtn: $("#op-obstacles-clear"),
-
+    // 하단 고정 실행 바
     confirmBox: $("#op-confirm-box"),
     runProgress: $("#op-run-progress"),
     estop: $("#op-estop"),
@@ -273,7 +335,16 @@ export function initOperatorUI(twinScene) {
   // ---- 작업자 UI 상태 ----
   const ui = {
     real: document.body.classList.contains("real"),
+    activeTab: "robot",
     toolMode: "pick_place",
+    jogMode: "flange",
+    jogStep: 10,
+    robotPose: {
+      current_joints: null,
+      current_pose: null,
+      current_flange_pose: null,
+      gripper_open: true,
+    },
     editingFromDetour: false,
     editingStepIndex: null,
     detourSeededVia: false,
@@ -282,14 +353,14 @@ export function initOperatorUI(twinScene) {
     selectedObject: null,
     directTarget: null,
     viaPoints: [],
-    activeTask: null,         // 현재 미리보기 중인 단일/매크로 요청 원본
-    lastExecutedReq: null,    // 실행 중인 루프의 원본 요청
-    draftPlan: null,          // 마지막 /api/twin/plan 또는 pending_confirm.plan 결과
+    activeTask: null,
+    lastExecutedReq: null,
+    draftPlan: null,
     loopMode: "fixed_sequence",
     macroSteps: [],
     repeatCount: 3,
     repeatInfinite: false,
-    autoDest: null,           // { x_mm, y_mm, z_surface_mm, landing_obstacle_id }
+    autoDest: null,
     macros: [],
     savedPlaces: [],
     chosenPlace: null,
@@ -297,8 +368,9 @@ export function initOperatorUI(twinScene) {
     obstacles: [],
     selectedObstacleId: null,
     pinnedCoord: null,
+    estopInitialized: false,
 
-    runState: "idle",         // idle | running | paused_for_confirm | done | stopped | error
+    runState: "idle",
     runContinuous: false,
     pausedConfirmToken: null,
     pausedNextObject: null,
@@ -334,10 +406,242 @@ export function initOperatorUI(twinScene) {
     return list.find((o) => String(o.id) === String(id)) || null;
   }
 
-  function getSimAutoChecked() {
-    return Boolean(dom.simAuto?.checked || dom.autoSimAuto?.checked);
+  function getSelectedObstacle() {
+    if (!ui.selectedObstacleId) return null;
+    return (ui.obstacles || []).find((o) => o && o.id === ui.selectedObstacleId) || null;
   }
 
+  function getSimAutoChecked() {
+    return ui.loopMode === "auto_remaining"
+      ? Boolean(dom.autoSimAuto?.checked)
+      : Boolean(dom.simAuto?.checked);
+  }
+
+  // ---- 책갈피 탭 전환 ----
+  function updatePanelHeader() {
+    const manualCount = (ui.obstacles || []).filter((o) => o.source === "manual").length;
+    if (dom.obstacleCount) dom.obstacleCount.textContent = String((ui.obstacles || []).length);
+    if (dom.taskCount) dom.taskCount.textContent = String(ui.macroSteps.length);
+
+    if (dom.panelTitle) {
+      if (ui.activeTab === "robot") dom.panelTitle.textContent = "로봇 상태 · 직접 제어";
+      else if (ui.activeTab === "obstacles") dom.panelTitle.textContent = "장애물 편집 · 목록";
+      else dom.panelTitle.textContent = "작업 순서 · 반복";
+    }
+    if (dom.panelMeta) {
+      if (ui.activeTab === "robot") {
+        const modeTag = isRealMode() ? "실제 HCR-3A" : "가상 HCR-3A";
+        const stateTag = ui.runState === "running" ? "이동 중" : ui.runState === "paused_for_confirm" ? "확인 대기" : "대기";
+        dom.panelMeta.textContent = `${modeTag} · ${stateTag}`;
+      } else if (ui.activeTab === "obstacles") {
+        dom.panelMeta.textContent = `총 ${(ui.obstacles || []).length}개 (수동 ${manualCount})`;
+      } else if (ui.loopMode === "auto_remaining") {
+        const rem = (twinScene.getData()?.objects || []).length;
+        dom.panelMeta.textContent = `자동 수거 · 남은 물체 ${rem}개`;
+      } else {
+        const rep = ui.repeatInfinite ? "무한" : `${ui.repeatCount}회`;
+        dom.panelMeta.textContent = ui.macroSteps.length
+          ? `${ui.macroSteps.length}단계 · ${rep} 반복`
+          : "단일 동작 대기";
+      }
+    }
+    if (dom.syncPoseBtn) {
+      dom.syncPoseBtn.hidden = !(isRealMode() && ui.activeTab === "robot");
+    }
+  }
+
+  function setSidebarTab(tab) {
+    const next = VALID_SIDEBAR_TABS.includes(tab) ? tab : "robot";
+    ui.activeTab = next;
+    dom.bmTabs.forEach((btn) => {
+      const active = btn.dataset.sidebarTab === next;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+      btn.tabIndex = active ? 0 : -1;
+    });
+    dom.bmPanes.forEach((pane) => {
+      const active = pane.dataset.sidebarPane === next;
+      pane.classList.toggle("active", active);
+      pane.hidden = !active;
+    });
+    updatePanelHeader();
+  }
+
+  // ---- 로봇 탭 텔레메트리 & 조그 ----
+  function renderRobotTelemetry() {
+    const flange = Array.isArray(ui.robotPose.current_flange_pose) && ui.robotPose.current_flange_pose.length >= 6
+      ? ui.robotPose.current_flange_pose
+      : null;
+    const joints = Array.isArray(ui.robotPose.current_joints) && ui.robotPose.current_joints.length >= 6
+      ? ui.robotPose.current_joints
+      : null;
+
+    dom.flangeInputs.forEach((inp) => {
+      const idx = Number(inp.dataset.flangeInput);
+      if (document.activeElement === inp) return;
+      inp.value = flange ? Number(flange[idx]).toFixed(1) : "";
+    });
+    dom.jointInputs.forEach((inp) => {
+      const idx = Number(inp.dataset.jointInput);
+      if (document.activeElement === inp) return;
+      inp.value = joints ? Number(joints[idx]).toFixed(1) : "";
+    });
+
+    if (dom.subTeleLabel) {
+      dom.subTeleLabel.textContent = ui.jogMode === "flange" ? "현재 관절각" : "현재 플랜지 좌표";
+    }
+    if (dom.subTeleGrid) {
+      const entries = ui.jogMode === "flange"
+        ? ["J1", "J2", "J3", "J4", "J5", "J6"].map((lbl, i) => [lbl, joints ? `${Number(joints[i]).toFixed(1)}°` : "—"])
+        : ["X", "Y", "Z", "Rx", "Ry", "Rz"].map((lbl, i) => [
+          lbl,
+          flange ? `${Number(flange[i]).toFixed(1)}${i < 3 ? "" : "°"}` : "—",
+        ]);
+      dom.subTeleGrid.replaceChildren(
+        ...entries.map(([k, v]) => el("div", { className: "tele-cell" }, el("span", { textContent: k }), el("strong", { textContent: v }))),
+      );
+    }
+
+    if (dom.gripStateBadge) {
+      dom.gripStateBadge.textContent = ui.robotPose.gripper_open === false ? "그리퍼 닫힘" : "그리퍼 열림";
+    }
+  }
+
+  function syncRobotPoseFromData(d) {
+    if (!d) return;
+    if (Array.isArray(d.current_joints)) ui.robotPose.current_joints = d.current_joints.slice(0, 6).map(Number);
+    else if (Array.isArray(d.home_joints)) ui.robotPose.current_joints = d.home_joints.slice(0, 6).map(Number);
+    if (Array.isArray(d.current_pose)) ui.robotPose.current_pose = d.current_pose.slice(0, 6).map(Number);
+    if (Array.isArray(d.current_flange_pose)) ui.robotPose.current_flange_pose = d.current_flange_pose.slice(0, 6).map(Number);
+    if (typeof d.gripper_open === "boolean") ui.robotPose.gripper_open = d.gripper_open;
+    renderRobotTelemetry();
+  }
+
+  function setJogMode(mode) {
+    const next = mode === "joint" ? "joint" : "flange";
+    ui.jogMode = next;
+    dom.jogModeBtns.forEach((btn) => {
+      const active = btn.dataset.jogMode === next;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    if (dom.jogCartRows) dom.jogCartRows.hidden = next !== "flange";
+    if (dom.jogJointRows) dom.jogJointRows.hidden = next !== "joint";
+    if (dom.jogSecLabel) {
+      dom.jogSecLabel.textContent = next === "flange" ? "직교 조그 · 수치 이동 (mm / °)" : "관절 조그 · 수치 이동 (°)";
+    }
+    renderRobotTelemetry();
+  }
+
+  function setJogStep(step) {
+    const val = Number(step);
+    if (!Number.isFinite(val) || val <= 0) return;
+    ui.jogStep = val;
+    dom.jogStepBtns.forEach((btn) => {
+      const active = Number(btn.dataset.jogStep) === val;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+  }
+
+  async function sendJogRequest(payload) {
+    if (isActiveRun() || ui.requestBusy) {
+      twinScene.showNotice("warn", "로봇이 실행 중입니다. 정지한 뒤 조그 이동하세요.");
+      return;
+    }
+    ui.requestBusy = true;
+    refreshControls();
+    setStatusPill("", "이동 검사 중…");
+    try {
+      const res = await apiCall("/api/twin/jog", payload);
+      if (res && (Array.isArray(res.current_joints) || Array.isArray(res.current_flange_pose))) {
+        syncRobotPoseFromData(res);
+      }
+      const resolved = resolveJogResponseState(res);
+      if (resolved.kind === "error") {
+        if (resolved.shouldShowDraft) {
+          twinScene.setDraftPlan(resolved.plan, { showFloatingActions: false });
+        }
+        updateCollisionCard(resolved.plan);
+        twinScene.showNotice("fail", resolved.reason);
+        setStatusPill("fail", resolved.statusLabel);
+        return;
+      }
+
+      if (resolved.kind === "preview") {
+        // real 모드: 절대 즉시 움직이지 않고 미리보기 + 안전 확인 유도
+        ui.activeTask = resolved.activeTask;
+        if (resolved.activeTask?.target) {
+          ui.directTarget = {
+            x_mm: resolved.activeTask.target.x_mm,
+            y_mm: resolved.activeTask.target.y_mm,
+            z_mm: resolved.activeTask.target.z_mm,
+          };
+        }
+        ui.draftPlan = resolved.plan;
+        twinScene.setDraftPlan(resolved.plan, { showFloatingActions: true });
+        updateCollisionCard(resolved.plan);
+        twinScene.showNotice("info", "실제 장비 안전 미리보기입니다. 경로를 확인한 뒤 아래 실행 버튼을 누르세요.");
+        setStatusPill("ok", resolved.statusLabel);
+        return;
+      }
+
+      // sim 모드 즉시 부드러운 적용
+      ui.draftPlan = null;
+      ui.activeTask = null;
+      twinScene.clearDraftPlan();
+      updateCollisionCard(null);
+      syncRobotPoseFromData(res);
+      if (typeof twinScene.animateJogJoints === "function") {
+        twinScene.animateJogJoints(res.path_joints || [], res);
+      } else {
+        twinScene.applyScenePatch(res);
+      }
+      setStatusPill("ok", payload.mode === "gripper" ? (res.gripper_open ? "그리퍼 열림" : "그리퍼 닫힘") : "조그 이동 완료");
+      twinScene.showNotice("ok", payload.mode === "gripper"
+        ? (res.gripper_open ? "그리퍼를 열었습니다." : "그리퍼를 닫았습니다.")
+        : "로봇 자세를 이동했습니다.");
+    } finally {
+      ui.requestBusy = false;
+      refreshControls();
+    }
+  }
+
+  async function handleJogApply() {
+    const inputs = ui.jogMode === "flange" ? dom.flangeInputs : dom.jointInputs;
+    const vals = inputs.map((inp) => Number(inp.value));
+    if (vals.length !== 6 || vals.some((v) => !Number.isFinite(v))) {
+      twinScene.showNotice("warn", "6개 축의 숫자를 모두 입력해 주세요.");
+      return;
+    }
+    await sendJogRequest({ mode: ui.jogMode, target: vals });
+  }
+
+  async function handleSyncRealPose() {
+    if (!isRealMode() || isActiveRun() || ui.requestBusy) return;
+    ui.requestBusy = true;
+    refreshControls();
+    try {
+      const res = await apiCall("/api/test/robot", {});
+      if (!res?.ok) {
+        twinScene.showNotice("fail", res?.reason || "로봇 현재 자세를 읽지 못했습니다.");
+        return;
+      }
+      if (Array.isArray(res.joints_deg)) ui.robotPose.current_joints = res.joints_deg.slice(0, 6).map(Number);
+      if (Array.isArray(res.tool_pose)) ui.robotPose.current_flange_pose = res.tool_pose.slice(0, 6).map(Number);
+      renderRobotTelemetry();
+      twinScene.applyScenePatch({
+        current_joints: ui.robotPose.current_joints,
+        current_flange_pose: ui.robotPose.current_flange_pose,
+      });
+      twinScene.showNotice("ok", "실제 로봇의 현재 자세를 동기화했습니다.");
+    } finally {
+      ui.requestBusy = false;
+      refreshControls();
+    }
+  }
+
+  // ---- 모드·표시 동기화 ----
   function syncModeVisibility() {
     const real = isRealMode();
     ui.real = real;
@@ -353,6 +657,22 @@ export function initOperatorUI(twinScene) {
     if (real && dom.rescanLoop && ui.repeatCount > 1 && !dom.rescanLoop.dataset.userTouched) {
       dom.rescanLoop.checked = true;
     }
+
+    // 실장비에서는 단독 그리퍼 버튼 비활성화(기존 안전 정책 준수)
+    if (dom.gripOpenBtn && dom.gripCloseBtn) {
+      const tip = real ? "실제 장비에서는 펜던트 또는 확인된 이동 경로로만 조작합니다." : "";
+      dom.gripOpenBtn.title = tip;
+      dom.gripCloseBtn.title = tip;
+    }
+
+    // sim 모드 최초 1회는 안전 확인란 기본 체크로 테스트 편의 확보; real 모드는 반드시 미체크 강제
+    if (dom.estop && !ui.estopInitialized) {
+      dom.estop.checked = !real;
+      ui.estopInitialized = true;
+    } else if (dom.estop && real) {
+      dom.estop.checked = false;
+    }
+    updatePanelHeader();
   }
 
   function renderCoordBar(info) {
@@ -364,7 +684,7 @@ export function initOperatorUI(twinScene) {
       dom.coordSnap.textContent = info?.snapped ? "5 mm 스냅 적용" : "5 mm 스냅";
     }
     if (!info) {
-      if (dom.coordKind) dom.coordKind.textContent = "좌표 대기";
+      if (dom.coordKind) dom.coordKind.textContent = "3D 커서 좌표";
       if (dom.coordX) dom.coordX.textContent = "—";
       if (dom.coordY) dom.coordY.textContent = "—";
       if (dom.coordZ) dom.coordZ.textContent = "—";
@@ -403,33 +723,38 @@ export function initOperatorUI(twinScene) {
     if (dom.coordSnap) dom.coordSnap.hidden = !on;
   }
 
-  function updateGuideText() {
-    if (!dom.guideTitle || !dom.guideText) return;
-    const mode = ui.toolMode;
-    dom.guideTitle.textContent = GUIDE_TITLES[mode] || GUIDE_TITLES.pick_place;
+  function syncIkToggleUI(visible) {
+    const on = Boolean(visible);
+    if (dom.ikToggleBtn) {
+      dom.ikToggleBtn.classList.toggle("active", on);
+      dom.ikToggleBtn.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+    if (dom.ikLegend) dom.ikLegend.hidden = !on;
+  }
 
-    if (mode === "pick_place") {
-      if (ui.loopMode === "auto_remaining") {
-        dom.guideText.textContent = ui.autoDest
-          ? "자동 감지 적재 위치가 지정되었습니다. 실행하거나 다른 위치를 클릭해 변경하세요."
-          : "자동 감지 적재 위치(작업대 바닥 또는 장애물 윗면)를 3D에서 클릭하세요.";
-      } else if (ui.selectedObject) {
-        dom.guideText.textContent = "2단계: 놓을 곳을 클릭하거나, 저장한 위치의 「여기에 놓기」를 누르세요.";
-      } else {
-        dom.guideText.textContent = "1단계: 3D 화면에서 옮길 물체를 클릭한 뒤, 놓을 위치를 클릭하세요.";
+  function updateDraftSummaryUI() {
+    const objects = twinScene.getData()?.objects || [];
+    if (dom.autoRemCount) dom.autoRemCount.textContent = `남은 물체 ${objects.length}개`;
+    if (dom.queueHeading) {
+      dom.queueHeading.textContent = ui.macroSteps.length ? `실행 순서 (${ui.macroSteps.length}단계)` : "실행 순서";
+    }
+    if (!dom.guideText) return;
+
+    if (ui.activeTask && ui.activeTask.action !== "macro") {
+      dom.guideText.textContent = stepLabel(ui.activeTask, 0);
+      if (dom.draftBadge) {
+        dom.draftBadge.textContent = ui.draftPlan?.ok
+          ? (ui.draftPlan.status === "detour_proposed" ? "우회 경로" : "경로 OK")
+          : ui.draftPlan ? "경로 불가" : "계산 중";
       }
-    } else if (mode === "direct_move") {
-      dom.guideText.textContent = "목표 위치를 클릭한 뒤, 4방향 화살표를 드래그해 위치와 높이를 조절하세요. 「정밀 격자」를 켜면 5 mm 간격으로 맞춰집니다.";
-    } else if (mode === "via_point") {
-      dom.guideText.textContent = ui.editingFromDetour
-        ? VIA_EDIT_HINT
-        : "작업대 위를 클릭해 경유점을 추가하고, 경유점의 4방향 화살표를 드래그해 경로를 수정하세요.";
-    } else if (mode === "add_box") {
-      dom.guideText.textContent = "작업대 위를 클릭하거나 드래그해 상자 장애물을 배치하세요.";
-    } else if (mode === "add_cylinder") {
-      dom.guideText.textContent = "작업대 위를 클릭하거나 드래그해 원기둥 장애물을 배치하세요.";
-    } else if (mode === "edit") {
-      dom.guideText.textContent = "배치된 수동 장애물이나 경유점을 클릭해 위치·크기·높이를 조절하세요.";
+      return;
+    }
+
+    if (dom.draftBadge) dom.draftBadge.textContent = ui.selectedObject ? "2단계 대기" : "대기";
+    if (ui.selectedObject) {
+      dom.guideText.textContent = `${ui.selectedObject.class || "물체"} 선택됨 → 3D 클릭 또는 저장 위치 선택`;
+    } else {
+      dom.guideText.textContent = "1. 3D 물체 클릭 → 2. 놓을 위치 클릭";
     }
   }
 
@@ -449,8 +774,16 @@ export function initOperatorUI(twinScene) {
     });
     if (dom.directGripperGroup) dom.directGripperGroup.hidden = next !== "direct_move";
     updateViaBar();
-    updateGuideText();
+    updateDraftSummaryUI();
     twinScene.setToolMode(next);
+
+    if (!opts.preserveSidebarTab) {
+      if (next === "add_box" || next === "add_cylinder" || next === "edit") {
+        setSidebarTab("obstacles");
+      } else if (next === "direct_move") {
+        setSidebarTab("robot");
+      }
+    }
   }
 
   function setGripperAction(action) {
@@ -502,7 +835,6 @@ export function initOperatorUI(twinScene) {
     if (dom.fixedPanel) dom.fixedPanel.hidden = next !== "fixed_sequence";
     if (dom.autoPanel) dom.autoPanel.hidden = next !== "auto_remaining";
 
-    // 자동 감지 탭에서 곧바로 바닥/장애물 윗면을 클릭해 목적지를 정할 수 있게 기본 물체를 내부 선택한다.
     if (next === "auto_remaining") {
       if (ui.detourSeededVia) clearViaPointsState();
       ensureAutoSelectedForLoop();
@@ -511,7 +843,8 @@ export function initOperatorUI(twinScene) {
       ui.autoSelectedForLoop = false;
       twinScene.setSelectedObjectId(null);
     }
-    updateGuideText();
+    updateDraftSummaryUI();
+    updatePanelHeader();
     refreshControls();
   }
 
@@ -547,8 +880,8 @@ export function initOperatorUI(twinScene) {
     if (dom.collisionTitle) {
       if (isReachLimit) dom.collisionTitle.textContent = "도달 불가 · 이동 범위 확인";
       else if (isCollision || isBlocked) dom.collisionTitle.textContent = "경로 차단 · 이동 불가";
-      else if (isDetour) dom.collisionTitle.textContent = "충돌 위험 감지 · 우회 경로 제안";
-      else dom.collisionTitle.textContent = "확인 필요";
+      else if (isDetour) dom.collisionTitle.textContent = "충돌 위험 · 우회 경로 제안";
+      else dom.collisionTitle.textContent = "경로 확인 필요";
     }
     if (dom.collisionBody) {
       const parts = [];
@@ -559,24 +892,35 @@ export function initOperatorUI(twinScene) {
           const found = ui.obstacles.find((o) => o.id === id);
           return found?.label || id;
         });
-        parts.push(`충돌 장애물: ${names.join(", ")}`);
+        parts.push(`장애물: ${names.join(", ")}`);
       }
       if (plan?.warning) parts.push(plan.warning);
-      dom.collisionBody.textContent = parts.join(" · ") || (isReachLimit ? "목표 위치가 로봇 이동 범위를 벗어납니다." : "장애물이 경로와 겹칩니다.");
+      dom.collisionBody.textContent = parts.join(" · ") || (isReachLimit ? "로봇 이동 범위를 벗어납니다." : "장애물이 경로와 겹칩니다.");
     }
     if (dom.detourSummary) {
       const summaryParts = [];
-      if (plan?.detour_summary) summaryParts.push(`우회 경로: ${plan.detour_summary}`);
-      if (typeof plan?.estimated_s === "number" && plan.estimated_s > 0) {
-        summaryParts.push(`예상 ${fmtSec(plan.estimated_s)}`);
-      }
-      if (isDetour) summaryParts.push("화면의 초록 ✓(확정), 노란 ▲(경유점 수정), 빨간 ✕(취소)를 누르세요.");
+      if (plan?.detour_summary) summaryParts.push(`우회: ${plan.detour_summary}`);
+      if (typeof plan?.estimated_s === "number" && plan.estimated_s > 0) summaryParts.push(`예상 ${fmtSec(plan.estimated_s)}`);
       dom.detourSummary.textContent = summaryParts.join(" · ");
       dom.detourSummary.hidden = summaryParts.length === 0;
     }
   }
 
+  function currentDispatch() {
+    return resolveGoDispatch({
+      pausedConfirmToken: ui.pausedConfirmToken,
+      draftPlan: ui.draftPlan,
+      activeTask: ui.activeTask,
+      loopMode: ui.loopMode,
+      macroSteps: ui.macroSteps,
+      repeatCount: ui.repeatCount,
+      repeatInfinite: ui.repeatInfinite,
+      autoDest: ui.autoDest,
+    });
+  }
+
   function refreshControls() {
+    const busy = ui.runState === "running" || ui.requestBusy;
     const canAddStep = Boolean(
       ui.activeTask
       && ["pick_place", "direct_move", "home"].includes(ui.activeTask.action)
@@ -585,32 +929,37 @@ export function initOperatorUI(twinScene) {
     );
     if (dom.addMacroBtn) dom.addMacroBtn.disabled = !canAddStep;
 
+    const dispatch = currentDispatch();
     const estopOk = Boolean(dom.estop?.checked);
-    const pausedEditFailed = Boolean(ui.pausedConfirmToken && ui.draftPlan && ui.draftPlan.ok === false);
-    const hasRunnableToken = Boolean((ui.pausedConfirmToken && !pausedEditFailed) || (ui.draftPlan?.ok && ui.draftPlan?.token));
-    const canGo = hasRunnableToken && estopOk && ui.runState !== "running" && !ui.requestBusy;
+    const canGo = dispatch.runnable && estopOk && !busy;
     if (dom.goBtn) {
       dom.goBtn.disabled = !canGo;
-      dom.goBtn.textContent = ui.pausedConfirmToken
-        ? "새 경로 확정 · 작업 이어가기"
-        : ui.draftPlan?.status === "detour_proposed"
-          ? "우회 경로 확정 · 이동"
-          : "경로 확정 · 로봇 이동";
+      dom.goBtn.textContent = dispatch.label;
     }
-    if (dom.confirmBox) {
-      dom.confirmBox.classList.toggle("ready", canGo);
-    }
+    if (dom.confirmBox) dom.confirmBox.classList.toggle("ready", canGo);
     if (dom.stopLoopBtn) dom.stopLoopBtn.hidden = !isActiveRun();
-    if (dom.previewAllBtn) {
-      const hasMacroTarget = ui.loopMode === "auto_remaining" ? Boolean(ui.autoDest) : ui.macroSteps.length > 0;
-      dom.previewAllBtn.disabled = !hasMacroTarget || ui.runState === "running";
-    }
-    if (dom.clearStepsBtn) dom.clearStepsBtn.disabled = ui.macroSteps.length === 0 || ui.runState === "running";
+
+    if (dom.previewAllBtn) dom.previewAllBtn.disabled = ui.macroSteps.length === 0 || busy;
+    if (dom.autoPreviewBtn) dom.autoPreviewBtn.disabled = !ui.autoDest || busy;
+    if (dom.clearStepsBtn) dom.clearStepsBtn.disabled = ui.macroSteps.length === 0 || busy;
     if (dom.macroDeleteBtn) dom.macroDeleteBtn.disabled = !dom.macroSelect?.value;
-    if (dom.placeSaveBtn) dom.placeSaveBtn.disabled = !ui.chosenPlace;
-    if (dom.scanBtn) dom.scanBtn.disabled = ui.runState === "running" || ui.requestBusy;
-    if (dom.homeBtn) dom.homeBtn.disabled = ui.runState === "running" || ui.requestBusy;
+    if (dom.placeSaveBtn) dom.placeSaveBtn.disabled = !ui.chosenPlace || busy;
+    if (dom.scanBtn) dom.scanBtn.disabled = busy;
+    if (dom.homeBtn) dom.homeBtn.disabled = busy;
     if (dom.simResetBtn) dom.simResetBtn.disabled = isActiveRun() || ui.requestBusy;
+
+    // 로봇 탭 제어 활성 상태
+    const jogDisabled = isActiveRun() || ui.requestBusy;
+    dom.jogBtns.forEach((b) => { b.disabled = jogDisabled; });
+    if (dom.jogApplyBtn) dom.jogApplyBtn.disabled = jogDisabled;
+    if (dom.jogHomeBtn) dom.jogHomeBtn.disabled = jogDisabled;
+    if (dom.syncPoseBtn) dom.syncPoseBtn.disabled = jogDisabled;
+    const gripDisabled = jogDisabled || isRealMode();
+    if (dom.gripOpenBtn) dom.gripOpenBtn.disabled = gripDisabled;
+    if (dom.gripCloseBtn) dom.gripCloseBtn.disabled = gripDisabled;
+
+    updateDraftSummaryUI();
+    updatePanelHeader();
   }
 
   function buildSummaryItems(plan, isResume) {
@@ -622,29 +971,17 @@ export function initOperatorUI(twinScene) {
     } else {
       items.push("상태: 안전 경로 확인 완료");
     }
-    if (Array.isArray(plan?.colliding_obstacles) && plan.colliding_obstacles.length) {
-      items.push(`감지 장애물: ${plan.colliding_obstacles.join(", ")}`);
-    }
     if (typeof plan?.estimated_s === "number" && plan.estimated_s > 0) {
       items.push(`예상 소요 시간: ${fmtSec(plan.estimated_s)}`);
     }
-    if (ui.overridePlanToken) {
-      items.push("수정됨: 작업자가 경유점을 조정한 새 경로를 사용합니다.");
-    }
-    if (isRealMode()) {
-      items.push("멈추려면 펜던트 비상정지 버튼을 누르세요.");
-    } else {
-      items.push("시뮬레이션 모드: 실제 로봇은 움직이지 않습니다.");
-    }
+    if (ui.overridePlanToken) items.push("수정됨: 경유점을 조정한 새 경로를 사용합니다.");
+    items.push(isRealMode() ? "멈추려면 펜던트 비상정지 버튼을 누르세요." : "시뮬레이션 모드: 실제 로봇은 움직이지 않습니다.");
     return items;
   }
 
   function buildCancelItems() {
     if (isActiveRun()) {
-      return [
-        "진행 중이거나 확인 대기 중인 루프 작업을 정지합니다.",
-        "이미 시작된 동작 구간이 끝나면 멈춥니다.",
-      ];
+      return ["진행 중이거나 확인 대기 중인 작업을 정지합니다."];
     }
     return ["미리보기 중인 임시 경로와 경유점 설정을 취소합니다."];
   }
@@ -683,11 +1020,7 @@ export function initOperatorUI(twinScene) {
     }
 
     ui.draftPlan = res;
-    if (ui.pausedConfirmToken) {
-      ui.overridePlanToken = res.ok && res.token ? res.token : null;
-    } else {
-      ui.overridePlanToken = null;
-    }
+    ui.overridePlanToken = ui.pausedConfirmToken && res.ok && res.token ? res.token : null;
 
     const showActions = Boolean(
       ui.pausedConfirmToken
@@ -699,12 +1032,12 @@ export function initOperatorUI(twinScene) {
       twinScene.setDraftPlan(res, { showFloatingActions: showActions });
       updateCollisionCard(res, ui.pausedReason);
       if (res.status === "detour_proposed") {
-        twinScene.showNotice("warn", `충돌 위험이 감지되어 우회 경로를 제안했습니다. ${res.detour_summary || ""}`);
+        twinScene.showNotice("warn", `우회 경로를 제안했습니다. ${res.detour_summary || ""}`);
       } else if (ui.editingFromDetour) {
         twinScene.showNotice("info", VIA_EDIT_HINT);
-      } else {
+      } else if (!opts.silentNotice) {
         const est = typeof res.estimated_s === "number" ? ` · 예상 ${fmtSec(res.estimated_s)}` : "";
-        twinScene.showNotice("ok", `안전 경로 확인 완료${est}. 초록 ✓ 또는 아래 버튼으로 확정하세요.`);
+        twinScene.showNotice("ok", `안전 경로 확인 완료${est}.`);
       }
     } else {
       twinScene.setDraftPlan(res, { showFloatingActions: false });
@@ -765,17 +1098,64 @@ export function initOperatorUI(twinScene) {
     }
   }
 
-  // ---- 승인 / 경유점 수정 / 취소 (플로팅 ✓ / ▲ / ✕ 및 사이드바 확정) ----
+  function buildMacroRequestFromState() {
+    if (ui.loopMode === "auto_remaining") {
+      if (!ui.autoDest) return null;
+      return {
+        action: "macro",
+        loop_mode: "auto_remaining",
+        place: deepClone(ui.autoDest),
+        via_points: ui.viaPoints.map(normalizeViaPoint),
+      };
+    }
+    if (!ui.macroSteps.length) return null;
+    return {
+      action: "macro",
+      loop_mode: "fixed_sequence",
+      steps: deepClone(ui.macroSteps),
+      repeat_count: ui.repeatInfinite ? CONTINUOUS_REPEAT_COUNT : Math.max(1, ui.repeatCount),
+    };
+  }
+
+  // ---- 승인 / 경유점 수정 / 취소 ----
   async function handleApprove() {
     if (ui.runState === "running" || ui.requestBusy) return;
-    const isResume = Boolean(ui.pausedConfirmToken);
-    if (!isResume && (!ui.draftPlan?.ok || !ui.draftPlan?.token)) {
-      twinScene.showNotice("warn", "먼저 실행할 안전 경로를 계획하세요.");
+    const dispatch = currentDispatch();
+    const isResume = dispatch.kind === "resume";
+
+    if (isRealMode() && !dom.estop?.checked) {
+      twinScene.showNotice("warn", "비상정지 준비 및 안전 경로 확인란을 먼저 체크하세요.");
+      dom.estop?.focus();
       return;
     }
-    if (isRealMode() && !dom.estop?.checked) {
-      twinScene.showNotice("warn", "비상정지 버튼 옆에 사람이 있는지 확인하고 아래 안전 확인란을 먼저 체크하세요.");
-      dom.estop?.focus();
+
+    // 순서 작업 / 자동 수거 실행 시 최신 전체 계획이 없으면 자동 계획 + 안전 게이트 적용
+    if (!isResume && (dispatch.kind === "fixed_sequence" || dispatch.kind === "auto_remaining")) {
+      const alreadyPlannedMacro = Boolean(
+        ui.draftPlan?.ok
+        && ui.draftPlan?.token
+        && ui.activeTask?.action === "macro"
+        && ui.activeTask?.loop_mode === dispatch.kind,
+      );
+      if (!alreadyPlannedMacro) {
+        const macroReq = buildMacroRequestFromState();
+        if (!macroReq) return;
+        const planned = await planTask(macroReq, { preserveVia: true, silentNotice: true });
+        if (!planned?.ok) return;
+        if (shouldStopBeforeAutoExecute({ real: isRealMode(), plan: planned })) {
+          twinScene.showNotice(
+            "warn",
+            isRealMode()
+              ? "실제 장비 실행 전 전체 3D 경로를 먼저 확인한 뒤 실행 버튼을 한 번 더 누르세요."
+              : "예상치 못한 우회 경로가 감지되었습니다. 3D 경로를 확인한 뒤 실행 버튼을 한 번 더 누르세요.",
+          );
+          return;
+        }
+      }
+    }
+
+    if (!isResume && (!ui.draftPlan?.ok || !ui.draftPlan?.token)) {
+      twinScene.showNotice("warn", "먼저 실행할 안전 경로를 계획하세요.");
       return;
     }
     if (isResume && ui.overridePlanToken === null && ui.draftPlan && ui.draftPlan.ok === false) {
@@ -784,12 +1164,10 @@ export function initOperatorUI(twinScene) {
     }
 
     const summary = buildSummaryItems(ui.draftPlan, isResume);
-    const yes = await askConfirm(CONFIRM_APPROVE_TITLE, CONFIRM_APPROVE_BODY, summary, "예", "아니오");
+    const yes = await askConfirm(CONFIRM_APPROVE_TITLE, CONFIRM_APPROVE_BODY, summary, "실행", "취소");
     if (!yes) return;
 
-    if (dom.estop && !dom.estop.checked && !isRealMode()) {
-      dom.estop.checked = true;
-    }
+    if (dom.estop && !dom.estop.checked && !isRealMode()) dom.estop.checked = true;
 
     ui.requestBusy = true;
     refreshControls();
@@ -873,10 +1251,9 @@ export function initOperatorUI(twinScene) {
     ui.editingFromDetour = true;
     ui.detourSeededVia = true;
     twinScene.setViaPoints(seeded);
-    setToolMode("via_point", { keepDetourHint: true });
+    setToolMode("via_point", { keepDetourHint: true, preserveSidebarTab: true });
     twinScene.showNotice("info", VIA_EDIT_HINT);
     updateViaBar();
-    updateGuideText();
   }
 
   async function handleReject() {
@@ -895,16 +1272,58 @@ export function initOperatorUI(twinScene) {
     } else {
       clearViaPointsState();
       clearDraftState();
-      setToolMode("pick_place");
+      setToolMode("pick_place", { preserveSidebarTab: true });
       twinScene.showNotice("info", "현재 경로를 취소했습니다.");
     }
     refreshControls();
   }
 
-  // ---- 장애물 CRUD ----
+  // ---- 장애물 CRUD & 인스펙터 ----
   function revertObstacleScene() {
     twinScene.applyScenePatch({ obstacles: ui.obstacles });
     renderObstacleList();
+    renderSelectedObstacleInspector();
+  }
+
+  function renderSelectedObstacleInspector() {
+    const sel = getSelectedObstacle();
+    const isManual = Boolean(sel && sel.source === "manual");
+    if (dom.obsInspector) dom.obsInspector.hidden = !isManual;
+    if (dom.obsEmptySel) dom.obsEmptySel.hidden = isManual;
+    if (!isManual) return;
+
+    const isCyl = sel.kind === "cylinder";
+    if (dom.obsSelName) dom.obsSelName.textContent = sel.label || sel.id;
+    if (dom.obsLblWx) dom.obsLblWx.textContent = isCyl ? "지름 Ø" : "가로 W";
+    if (dom.obsFieldWy) dom.obsFieldWy.hidden = isCyl;
+    if (dom.obsFieldYaw) dom.obsFieldYaw.hidden = isCyl;
+
+    const setVal = (inp, val) => {
+      if (!inp || document.activeElement === inp) return;
+      inp.value = String(Math.round(Number(val) * 10) / 10);
+    };
+    setVal(dom.obsInX, sel.x_mm);
+    setVal(dom.obsInY, sel.y_mm);
+    setVal(dom.obsInH, sel.height_mm);
+    setVal(dom.obsInWx, sel.width_x_mm);
+    setVal(dom.obsInWy, sel.width_y_mm);
+    setVal(dom.obsInYaw, sel.yaw_deg ?? 0);
+  }
+
+  async function applyObstacleInspectorEdit() {
+    const sel = getSelectedObstacle();
+    if (!sel || sel.source !== "manual") return;
+    const ws = twinScene.getData()?.box || null;
+    const patch = {
+      x_mm: dom.obsInX?.value,
+      y_mm: dom.obsInY?.value,
+      height_mm: dom.obsInH?.value,
+      width_x_mm: dom.obsInWx?.value,
+      width_y_mm: sel.kind === "cylinder" ? dom.obsInWx?.value : dom.obsInWy?.value,
+      yaw_deg: sel.kind === "cylinder" ? 0 : dom.obsInYaw?.value,
+    };
+    const nextObs = clampObstacleNumericPatch(sel, patch, ws);
+    await commitObstacle(nextObs);
   }
 
   async function commitObstacle(obs) {
@@ -913,6 +1332,7 @@ export function initOperatorUI(twinScene) {
       twinScene.showNotice("warn", "로봇이 이동 중에는 장애물을 변경할 수 없습니다.");
       return;
     }
+    const wasNew = !ui.obstacles.some((o) => o.id === obs.id);
     const res = await apiCall("/api/twin/obstacles", { action: "upsert", obstacle: obs });
     if (!res?.ok) {
       revertObstacleScene();
@@ -921,12 +1341,21 @@ export function initOperatorUI(twinScene) {
     }
     ui.obstacles = Array.isArray(res.obstacles) ? res.obstacles : [];
     ui.selectedObstacleId = obs.id;
+    twinScene.setSelectedObstacleId(obs.id);
     twinScene.applyScenePatch({ obstacles: ui.obstacles });
     renderObstacleList();
+    renderSelectedObstacleInspector();
+    updatePanelHeader();
+
+    // 새 장애물 배치 직후 자동으로 선택·편집 모드로 전환해 즉시 이동·크기 조절·삭제 가능
+    if (wasNew && (ui.toolMode === "add_box" || ui.toolMode === "add_cylinder")) {
+      setToolMode("edit");
+    }
+
     if (ui.activeTask || ui.pausedConfirmToken) {
       await replanActiveTask();
     } else {
-      twinScene.showNotice("ok", `장애물 "${obs.label || obs.id}"을(를) 저장했습니다.`);
+      twinScene.showNotice("ok", `장애물 "${obs.label || obs.id}" 저장됨 · 본체 드래그로 이동하거나 Del로 삭제할 수 있습니다.`);
     }
   }
 
@@ -944,14 +1373,18 @@ export function initOperatorUI(twinScene) {
     ui.obstacles = Array.isArray(res.obstacles) ? res.obstacles : [];
     twinScene.applyScenePatch({ obstacles: ui.obstacles });
     renderObstacleList();
+    renderSelectedObstacleInspector();
+    updatePanelHeader();
     if (ui.activeTask || ui.pausedConfirmToken) await replanActiveTask();
   }
 
   async function deleteObstacle(obsId) {
-    if (ui.runState === "running") {
+    if (!obsId || ui.runState === "running") {
       revertObstacleScene();
       return;
     }
+    const target = ui.obstacles.find((o) => o.id === obsId);
+    if (!target || target.source !== "manual") return;
     const res = await apiCall("/api/twin/obstacles", { action: "delete", id: obsId });
     if (!res?.ok) {
       revertObstacleScene();
@@ -965,6 +1398,9 @@ export function initOperatorUI(twinScene) {
     }
     twinScene.applyScenePatch({ obstacles: ui.obstacles });
     renderObstacleList();
+    renderSelectedObstacleInspector();
+    updatePanelHeader();
+    twinScene.showNotice("info", `장애물 "${target.label || obsId}"을(를) 삭제했습니다.`);
     if (ui.activeTask || ui.pausedConfirmToken) await replanActiveTask();
   }
 
@@ -973,7 +1409,7 @@ export function initOperatorUI(twinScene) {
       revertObstacleScene();
       return;
     }
-    const yes = await askConfirm("수동 장애물 삭제", "직접 추가한 수동 장애물을 모두 삭제하시겠습니까?", [], "예", "아니오");
+    const yes = await askConfirm("수동 장애물 삭제", "직접 추가한 수동 장애물을 모두 삭제하시겠습니까?", [], "삭제", "취소");
     if (!yes) return;
     const res = await apiCall("/api/twin/obstacles", { action: "clear" });
     if (!res?.ok) {
@@ -986,6 +1422,8 @@ export function initOperatorUI(twinScene) {
     twinScene.setSelectedObstacleId(null);
     twinScene.applyScenePatch({ obstacles: ui.obstacles });
     renderObstacleList();
+    renderSelectedObstacleInspector();
+    updatePanelHeader();
     if (ui.activeTask || ui.pausedConfirmToken) await replanActiveTask();
   }
 
@@ -1123,7 +1561,7 @@ export function initOperatorUI(twinScene) {
 
     if (!list.length) {
       dom.obstacleList.replaceChildren(
-        el("li", { className: "op-step-empty", textContent: "감지되거나 추가된 장애물이 없습니다." }),
+        el("li", { className: "op-step-empty", textContent: "배치된 장애물이 없습니다." }),
       );
       return;
     }
@@ -1131,67 +1569,63 @@ export function initOperatorUI(twinScene) {
     dom.obstacleList.replaceChildren(...list.map((obs) => {
       const isManual = obs.source === "manual";
       const enabled = obs.enabled !== false;
+      const isSel = ui.selectedObstacleId === obs.id;
+
       const chk = el("input", {
         type: "checkbox",
+        className: "obs-row-chk",
         checked: enabled,
         ariaLabel: `${obs.label || obs.id} 사용 여부`,
       });
       chk.addEventListener("change", () => toggleObstacle(obs.id, chk.checked));
 
-      const nameBtn = el("button", {
-        type: "button",
-        className: "btn btn-quiet op-btn-xs",
-        textContent: obs.label || obs.id,
-        title: `${isManual ? "수동" : "자동"} · 높이 ${Math.round(obs.height_mm || 0)} mm`,
-      });
-      nameBtn.style.flex = "1 1 auto";
-      nameBtn.style.textAlign = "left";
-      nameBtn.style.overflow = "hidden";
-      nameBtn.style.textOverflow = "ellipsis";
-      nameBtn.addEventListener("click", () => {
+      const dimText = obs.kind === "cylinder"
+        ? `Ø${Math.round(obs.width_x_mm || 0)}×H${Math.round(obs.height_mm || 0)}`
+        : `${Math.round(obs.width_x_mm || 0)}×${Math.round(obs.width_y_mm || 0)}×H${Math.round(obs.height_mm || 0)}`;
+      const mainBtn = el(
+        "button",
+        { type: "button", className: "obs-row-main" },
+        el("span", { className: "obs-row-title", textContent: obs.label || obs.id }),
+        el("span", { className: "obs-row-meta", textContent: `${isManual ? "수동" : "자동"} · ${dimText}` }),
+      );
+      mainBtn.addEventListener("click", () => {
         ui.selectedObstacleId = obs.id;
         twinScene.setSelectedObstacleId(obs.id);
         setToolMode("edit");
+        renderObstacleList();
+        renderSelectedObstacleInspector();
       });
 
-      const tag = el("span", {
-        className: "hint",
-        textContent: `${isManual ? "수동" : "자동"} · H${Math.round(obs.height_mm || 0)}`,
-      });
-      tag.style.fontSize = "0.75rem";
-      tag.style.whiteSpace = "nowrap";
-
-      const rowChildren = [chk, nameBtn, tag];
+      const children = [chk, mainBtn];
       if (isManual) {
-        const delBtn = el("button", {
-          type: "button",
-          className: "btn btn-quiet op-btn-xs",
-          textContent: "삭제",
-          ariaLabel: `${obs.label || obs.id} 삭제`,
-        });
+        const delBtn = el(
+          "button",
+          { type: "button", className: "icon-action-btn del", title: "삭제", ariaLabel: `${obs.label || obs.id} 삭제` },
+          svgIcon("i-close"),
+        );
         delBtn.addEventListener("click", () => deleteObstacle(obs.id));
-        rowChildren.push(delBtn);
+        children.push(delBtn);
       }
-      return el("li", {}, ...rowChildren);
+      return el("li", { className: isSel ? "selected" : "" }, ...children);
     }));
   }
 
-  // ---- 매크로 단계 & 반복 & 프리셋 ----
+  // ---- 작업 탭: 단계 목록, 반복, 프리셋 ----
   function renderRepeatControls() {
-    if (dom.repeatVal) {
-      dom.repeatVal.textContent = ui.repeatInfinite ? "연속" : `${ui.repeatCount}회`;
-    }
+    if (dom.repeatVal) dom.repeatVal.textContent = ui.repeatInfinite ? "무한" : `${ui.repeatCount}회`;
     if (dom.repeatOneBtn) dom.repeatOneBtn.classList.toggle("active", !ui.repeatInfinite && ui.repeatCount === 1);
     if (dom.repeatInfBtn) dom.repeatInfBtn.classList.toggle("active", ui.repeatInfinite);
     if (dom.repeatMinusBtn) dom.repeatMinusBtn.disabled = ui.repeatInfinite || ui.repeatCount <= 1;
     if (dom.repeatPlusBtn) dom.repeatPlusBtn.disabled = ui.repeatInfinite || ui.repeatCount >= 99;
+    refreshControls();
   }
 
   function renderStepList() {
     if (!dom.stepList) return;
+    if (dom.taskCount) dom.taskCount.textContent = String(ui.macroSteps.length);
     if (!ui.macroSteps.length) {
       dom.stepList.replaceChildren(
-        el("li", { className: "op-step-empty", textContent: "등록된 단계가 없습니다. 3D에서 경로를 만든 뒤 추가하세요." }),
+        el("li", { className: "op-step-empty", textContent: "단계가 비어 있으면 위 동작을 1회만 실행합니다." }),
       );
       syncQueuedObjectBadges();
       refreshControls();
@@ -1199,58 +1633,48 @@ export function initOperatorUI(twinScene) {
     }
 
     dom.stepList.replaceChildren(...ui.macroSteps.map((step, idx) => {
-      const labelSpan = el("span", { textContent: `${idx + 1}. ${stepLabel(step, idx)}` });
-      labelSpan.style.flex = "1 1 auto";
-      labelSpan.style.minWidth = "0";
-      labelSpan.style.overflow = "hidden";
-      labelSpan.style.textOverflow = "ellipsis";
-      labelSpan.style.whiteSpace = "nowrap";
+      const numChip = el("span", { className: "step-num-chip", textContent: String(idx + 1) });
+      const labelSpan = el("span", { className: "step-label-text", textContent: stepLabel(step, idx) });
 
-      const upBtn = el("button", {
-        type: "button",
-        className: "btn btn-quiet op-btn-xs",
-        textContent: "↑",
-        disabled: idx === 0,
-        ariaLabel: `${idx + 1}단계 위로 이동`,
-      });
+      const upBtn = el(
+        "button",
+        { type: "button", className: "icon-action-btn", disabled: idx === 0, ariaLabel: `${idx + 1}단계 위로` },
+        svgIcon("i-chev-up"),
+      );
       upBtn.addEventListener("click", () => {
         const next = [...ui.macroSteps];
         [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
         ui.macroSteps = next;
+        if (ui.activeTask?.action === "macro") clearDraftState();
         renderStepList();
       });
 
-      const downBtn = el("button", {
-        type: "button",
-        className: "btn btn-quiet op-btn-xs",
-        textContent: "↓",
-        disabled: idx === ui.macroSteps.length - 1,
-        ariaLabel: `${idx + 1}단계 아래로 이동`,
-      });
+      const downBtn = el(
+        "button",
+        { type: "button", className: "icon-action-btn", disabled: idx === ui.macroSteps.length - 1, ariaLabel: `${idx + 1}단계 아래로` },
+        svgIcon("i-chev-down"),
+      );
       downBtn.addEventListener("click", () => {
         const next = [...ui.macroSteps];
         [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
         ui.macroSteps = next;
+        if (ui.activeTask?.action === "macro") clearDraftState();
         renderStepList();
       });
 
-      const delBtn = el("button", {
-        type: "button",
-        className: "btn btn-quiet op-btn-xs",
-        textContent: "삭제",
-        ariaLabel: `${idx + 1}단계 삭제`,
-      });
+      const delBtn = el(
+        "button",
+        { type: "button", className: "icon-action-btn del", ariaLabel: `${idx + 1}단계 삭제` },
+        svgIcon("i-close"),
+      );
       delBtn.addEventListener("click", () => {
         ui.macroSteps = ui.macroSteps.filter((_, i) => i !== idx);
+        if (ui.activeTask?.action === "macro") clearDraftState();
         renderStepList();
       });
 
-      const controls = el("span", {}, upBtn, downBtn, delBtn);
-      controls.style.display = "inline-flex";
-      controls.style.gap = "0.2rem";
-      controls.style.flex = "none";
-
-      return el("li", {}, labelSpan, controls);
+      const controls = el("span", { className: "step-row-actions" }, upBtn, downBtn, delBtn);
+      return el("li", {}, numChip, labelSpan, controls);
     }));
 
     syncQueuedObjectBadges();
@@ -1261,12 +1685,10 @@ export function initOperatorUI(twinScene) {
     if (!dom.macroSelect) return;
     const prev = dom.macroSelect.value;
     dom.macroSelect.replaceChildren(
-      el("option", { value: "", textContent: "프리셋 선택…" }),
+      el("option", { value: "", textContent: "프리셋 불러오기…" }),
       ...ui.macros.map((m) => el("option", { value: String(m.id || ""), textContent: m.name || m.id || "이름 없음" })),
     );
-    if (prev && ui.macros.some((m) => String(m.id) === prev)) {
-      dom.macroSelect.value = prev;
-    }
+    if (prev && ui.macros.some((m) => String(m.id) === prev)) dom.macroSelect.value = prev;
     refreshControls();
   }
 
@@ -1275,37 +1697,26 @@ export function initOperatorUI(twinScene) {
     const step = deepClone(ui.activeTask);
     if (!Array.isArray(step.via_points)) step.via_points = [];
     ui.macroSteps = [...ui.macroSteps, step];
+    // 단일 드래프트를 비워 하단 버튼이 '작업 순서 실행 (K단계 × N회)'로 자연 전환되게 한다.
+    ui.activeTask = null;
+    ui.draftPlan = null;
+    ui.selectedObject = null;
+    twinScene.setSelectedObjectId(null);
+    clearViaPointsState();
+    twinScene.clearDraftPlan();
+    updateCollisionCard(null);
     setLoopMode("fixed_sequence");
+    setSidebarTab("task");
     renderStepList();
-    twinScene.showNotice("ok", `매크로 ${ui.macroSteps.length}단계를 추가했습니다. 다음 물체를 선택하거나 「전체 미리보기」를 누르세요.`);
+    twinScene.showNotice("ok", `실행 순서 ${ui.macroSteps.length}단계에 담았습니다. 다음 동작을 추가하거나 바로 실행하세요.`);
   }
 
   async function previewWholeMacro() {
-    if (ui.loopMode === "auto_remaining") {
-      if (!ui.autoDest) {
-        twinScene.showNotice("warn", "3D 화면에서 적재 위치를 먼저 클릭하세요.");
-        return;
-      }
-      const req = {
-        action: "macro",
-        loop_mode: "auto_remaining",
-        place: deepClone(ui.autoDest),
-        via_points: ui.viaPoints.map(normalizeViaPoint),
-      };
-      await planTask(req, { preserveVia: true });
-      if (ui.draftPlan?.ok) twinScene.playPlan();
+    const req = buildMacroRequestFromState();
+    if (!req) {
+      twinScene.showNotice("warn", ui.loopMode === "auto_remaining" ? "3D에서 적재 위치를 먼저 클릭하세요." : "실행 순서에 단계를 1개 이상 담으세요.");
       return;
     }
-    if (!ui.macroSteps.length) {
-      twinScene.showNotice("warn", "먼저 매크로 단계를 1개 이상 추가하세요.");
-      return;
-    }
-    const req = {
-      action: "macro",
-      loop_mode: "fixed_sequence",
-      steps: deepClone(ui.macroSteps),
-      repeat_count: ui.repeatInfinite ? CONTINUOUS_REPEAT_COUNT : Math.max(1, ui.repeatCount),
-    };
     const res = await planTask(req, { preserveVia: true });
     if (res?.ok) twinScene.playPlan();
   }
@@ -1313,17 +1724,17 @@ export function initOperatorUI(twinScene) {
   async function saveMacroPreset() {
     if (ui.macroActionBusy) return;
     if (ui.loopMode === "fixed_sequence" && !ui.macroSteps.length) {
-      twinScene.showNotice("warn", "저장할 매크로 단계가 비어 있습니다.");
+      twinScene.showNotice("warn", "저장할 실행 순서가 비어 있습니다.");
       return;
     }
     if (ui.loopMode === "auto_remaining" && !ui.autoDest) {
-      twinScene.showNotice("warn", "저장할 자동 감지 적재 위치를 먼저 지정하세요.");
+      twinScene.showNotice("warn", "저장할 적재 위치를 먼저 지정하세요.");
       return;
     }
     const defaultName = ui.loopMode === "auto_remaining"
-      ? `자동 적재 ${ui.macros.length + 1}`
+      ? `자동 수거 ${ui.macros.length + 1}`
       : `순서 작업 ${ui.macros.length + 1}`;
-    const name = window.prompt("저장할 매크로 이름을 입력하세요.", defaultName);
+    const name = window.prompt("저장할 작업 프리셋 이름을 입력하세요.", defaultName);
     if (name === null) return;
     const trimmed = name.trim();
     if (!trimmed) return;
@@ -1341,14 +1752,14 @@ export function initOperatorUI(twinScene) {
     try {
       const res = await apiCall("/api/twin/macros", { action: "save", macro });
       if (!res?.ok) {
-        twinScene.showNotice("fail", res?.reason || "매크로를 저장하지 못했습니다.");
+        twinScene.showNotice("fail", res?.reason || "프리셋을 저장하지 못했습니다.");
         return;
       }
       ui.macros = Array.isArray(res.macros) ? res.macros : [];
       renderMacroSelect();
       const saved = ui.macros.find((m) => m.name === trimmed);
       if (saved && dom.macroSelect) dom.macroSelect.value = String(saved.id);
-      twinScene.showNotice("ok", `매크로 "${trimmed}"을(를) 저장했습니다.`);
+      twinScene.showNotice("ok", `프리셋 "${trimmed}"을(를) 저장했습니다.`);
     } finally {
       ui.macroActionBusy = false;
       refreshControls();
@@ -1363,6 +1774,7 @@ export function initOperatorUI(twinScene) {
     }
     const preset = ui.macros.find((m) => String(m.id) === id);
     if (!preset) return;
+    clearDraftState();
     ui.repeatInfinite = Boolean(preset.repeat_infinite);
     ui.repeatCount = Math.max(1, Number(preset.repeat_count) || 1);
     renderRepeatControls();
@@ -1370,8 +1782,8 @@ export function initOperatorUI(twinScene) {
       ui.autoDest = preset.place ? deepClone(preset.place) : null;
       if (dom.autoDestLabel) {
         dom.autoDestLabel.textContent = ui.autoDest
-          ? `${describePlaceSurface(ui.autoDest)} (${fmt1(ui.autoDest.x_mm)}, ${fmt1(ui.autoDest.y_mm)} mm)`
-          : "놓을 위치를 3D에서 클릭하세요";
+          ? `${describePlaceSurface(ui.autoDest)} (${fmt1(ui.autoDest.x_mm)}, ${fmt1(ui.autoDest.y_mm)})`
+          : "미지정 (3D 클릭)";
       }
       setLoopMode("auto_remaining");
     } else {
@@ -1379,7 +1791,7 @@ export function initOperatorUI(twinScene) {
       setLoopMode("fixed_sequence");
       renderStepList();
     }
-    twinScene.showNotice("info", `매크로 "${preset.name || id}"을(를) 불러왔습니다.`);
+    twinScene.showNotice("info", `프리셋 "${preset.name || id}"을(를) 불러왔습니다.`);
     refreshControls();
   }
 
@@ -1387,11 +1799,11 @@ export function initOperatorUI(twinScene) {
     const id = dom.macroSelect?.value;
     if (!id) return;
     const preset = ui.macros.find((m) => String(m.id) === id);
-    const yes = await askConfirm("매크로 삭제", `"${preset?.name || id}" 프리셋을 삭제하시겠습니까?`, [], "예", "아니오");
+    const yes = await askConfirm("프리셋 삭제", `"${preset?.name || id}" 프리셋을 삭제하시겠습니까?`, [], "삭제", "취소");
     if (!yes) return;
     const res = await apiCall("/api/twin/macros", { action: "delete", id });
     if (!res?.ok) {
-      twinScene.showNotice("fail", res?.reason || "매크로를 삭제하지 못했습니다.");
+      twinScene.showNotice("fail", res?.reason || "프리셋을 삭제하지 못했습니다.");
       return;
     }
     ui.macros = Array.isArray(res.macros) ? res.macros : [];
@@ -1399,7 +1811,7 @@ export function initOperatorUI(twinScene) {
     twinScene.showNotice("info", "프리셋을 삭제했습니다.");
   }
 
-  // ---- run_status 폴링 & 상태 동기화 ----
+  // ---- run_status 폴링 ----
   function stopPolling() {
     if (ui.pollTimer !== null) {
       clearTimeout(ui.pollTimer);
@@ -1416,20 +1828,20 @@ export function initOperatorUI(twinScene) {
   function formatProgressText(st) {
     if (!st) return "";
     if (st.state === "paused_for_confirm") {
-      return `확인 대기 중 · ${st.pending_confirm?.reason || st.message || "새 경로 확인이 필요합니다."}`;
+      return `확인 대기 · ${st.pending_confirm?.reason || st.message || "새 경로 확인이 필요합니다."}`;
     }
     if (st.state === "done") return st.message || "작업을 완료했습니다.";
     if (st.state === "stopped") return st.message || "작업을 중단했습니다.";
     if (st.state === "error") return `오류: ${st.error || st.message || "실행 실패"}`;
     if (st.loop_mode === "auto_remaining") {
-      return `자동 감지 ${st.loop_current || 1}번째 물체 처리 중 · ${st.message || ""}`.trim();
+      return `자동 수거 ${st.loop_current || 1}번째 물체 이동 중`;
     }
     const loopTotalLabel = (ui.runContinuous || st.loop_total >= CONTINUOUS_REPEAT_COUNT)
-      ? "연속"
+      ? "무한"
       : `${st.loop_total || 1}회`;
     const stepNo = (st.step_index || 0) + 1;
     if ((st.loop_total || 1) > 1 || (st.step_total || 1) > 1) {
-      return `반복 ${st.loop_current || 1} / ${loopTotalLabel} · ${stepNo}단계 실행 중`;
+      return `반복 ${st.loop_current || 1} / ${loopTotalLabel} · ${stepNo}단계`;
     }
     return st.message || "로봇 이동 중…";
   }
@@ -1439,6 +1851,13 @@ export function initOperatorUI(twinScene) {
     const prevState = ui.runState;
     ui.runState = st.state || "idle";
     twinScene.setRunningState(ui.runState === "running");
+
+    if (st.current_joints || st.current_flange_pose) {
+      syncRobotPoseFromData({
+        current_joints: st.current_joints,
+        current_flange_pose: st.current_flange_pose,
+      });
+    }
 
     const progressText = formatProgressText(st);
     if (dom.runProgress) {
@@ -1460,7 +1879,7 @@ export function initOperatorUI(twinScene) {
     if (st.state === "paused_for_confirm") {
       if (dom.movingBanner) dom.movingBanner.hidden = true;
       if (st.current_joints) {
-        twinScene.setLiveRobotState(st.current_joints, st.held_object_id, "새 경로 확인 대기", st.held_carry_dz_mm);
+        twinScene.setLiveRobotState(st.current_joints, st.held_object_id, "확인 대기", st.held_carry_dz_mm);
       }
       const pending = st.pending_confirm;
       if (pending && pending.token !== ui.lastRenderedPendingToken) {
@@ -1472,19 +1891,16 @@ export function initOperatorUI(twinScene) {
         ui.overridePlanToken = null;
         ui.draftPlan = pending.plan || null;
         clearViaPointsState();
-        if (pending.plan) {
-          twinScene.setDraftPlan(pending.plan, { showFloatingActions: true });
-        }
+        if (pending.plan) twinScene.setDraftPlan(pending.plan, { showFloatingActions: true });
         updateCollisionCard(pending.plan, ui.pausedReason);
         twinScene.showNotice("warn", `${ui.pausedReason} 초록 ✓, 노란 ▲, 빨간 ✕ 버튼으로 결정하세요.`);
       }
-      setStatusPill("warn", "확인 대기 중");
+      setStatusPill("warn", "확인 대기");
       refreshControls();
       scheduleNextPoll();
       return;
     }
 
-    // 종료 상태: idle / done / stopped / error
     stopPolling();
     if (dom.movingBanner) dom.movingBanner.hidden = true;
     ui.pausedConfirmToken = null;
@@ -1535,7 +1951,7 @@ export function initOperatorUI(twinScene) {
     pollRunStatus();
   }
 
-  // ---- 빠른 상단 버튼 (장면 촬영 / 홈 자세 / 시뮬 초기화) ----
+  // ---- 상단 빠른 버튼 ----
   async function handleScan() {
     if (ui.runState === "running" || ui.requestBusy) return;
     ui.requestBusy = true;
@@ -1557,7 +1973,7 @@ export function initOperatorUI(twinScene) {
           clearDraftState();
         }
         setChosenPlace(null);
-        updateGuideText();
+        updateDraftSummaryUI();
       }
       ui.obstacles = Array.isArray(res.obstacles) ? res.obstacles : ui.obstacles;
       const prevFrameId = twinScene.getData()?.frame_id || null;
@@ -1575,10 +1991,11 @@ export function initOperatorUI(twinScene) {
       }
       ensureAutoSelectedForLoop();
       renderObstacleList();
+      renderSelectedObstacleInspector();
       if (res.arm_in_view_warning) {
         twinScene.showNotice("warn", "장면을 다시 인식했습니다. 로봇 팔이 작업대 안에 있어 가림이 생길 수 있습니다.");
       } else {
-        twinScene.showNotice("ok", `장면을 다시 인식했습니다. 물체 ${(res.objects || []).length}개 · 장애물 ${(res.obstacles || []).length}개. 옮길 물체를 클릭하세요.`);
+        twinScene.showNotice("ok", `장면 인식 완료 · 물체 ${(res.objects || []).length}개, 장애물 ${(res.obstacles || []).length}개. 옮길 물체를 클릭하세요.`);
       }
       setStatusPill("ok", "촬영 완료");
       if (ui.activeTask) await replanActiveTask();
@@ -1592,7 +2009,7 @@ export function initOperatorUI(twinScene) {
     if (ui.runState === "running" || ui.requestBusy) return;
     await planTask({ action: "home", via_points: [] }, { preserveVia: true });
     if (ui.draftPlan?.ok) {
-      twinScene.showNotice("info", "홈 자세 이동 경로를 미리 보여 줍니다. 초록 ✓ 또는 아래 버튼으로 확정하세요.");
+      twinScene.showNotice("info", "홈 자세 이동 경로입니다. 초록 ✓ 또는 아래 버튼으로 실행하세요.");
     }
   }
 
@@ -1613,7 +2030,7 @@ export function initOperatorUI(twinScene) {
       ui.draftPlan = null;
       ui.autoDest = null;
       setPinnedCoord(null);
-      if (dom.autoDestLabel) dom.autoDestLabel.textContent = "놓을 위치를 3D에서 클릭하세요";
+      if (dom.autoDestLabel) dom.autoDestLabel.textContent = "미지정 (3D 클릭)";
       twinScene.setSelectedObjectId(null);
       twinScene.setDirectTargetMarker(null);
       clearViaPointsState();
@@ -1645,12 +2062,13 @@ export function initOperatorUI(twinScene) {
       z_mm: place.z_surface_mm,
       snapped: Boolean(dest.snapped),
     });
+    setSidebarTab("task");
     if (ui.loopMode === "auto_remaining") {
       ui.autoDest = place;
       if (dom.autoDestLabel) {
         dom.autoDestLabel.textContent = `${describePlaceSurface(place)} (${fmt1(place.x_mm)}, ${fmt1(place.y_mm)} mm)`;
       }
-      updateGuideText();
+      updateDraftSummaryUI();
       await planTask({
         action: "macro",
         loop_mode: "auto_remaining",
@@ -1683,17 +2101,23 @@ export function initOperatorUI(twinScene) {
       ui.savedPlaces = Array.isArray(d.saved_places) ? d.saved_places : [];
       renderSavedPlaces();
       syncModeVisibility();
+      syncRobotPoseFromData(d);
       ensureAutoSelectedForLoop();
       renderObstacleList();
+      renderSelectedObstacleInspector();
       renderMacroSelect();
       renderRepeatControls();
       renderStepList();
-      updateGuideText();
+      syncIkToggleUI(typeof twinScene.isIkReachVisible === "function" ? twinScene.isIkReachVisible() : true);
       if (d.run_status && ["running", "paused_for_confirm"].includes(d.run_status.state)) {
         applyRunStatus(d.run_status);
       } else {
         refreshControls();
       }
+    },
+
+    onRobotPoseUpdated: (snap) => {
+      if (snap) syncRobotPoseFromData(snap);
     },
 
     onCursorCoords: (info) => {
@@ -1706,22 +2130,14 @@ export function initOperatorUI(twinScene) {
       ui.selectedObject = obj;
       ui.autoSelectedForLoop = false;
       clearViaPointsState();
-      if (obj.x_mm !== null && obj.x_mm !== undefined && obj.x_mm !== "" && Number.isFinite(Number(obj.x_mm))
-        && obj.y_mm !== null && obj.y_mm !== undefined && obj.y_mm !== "" && Number.isFinite(Number(obj.y_mm))) {
-        const hasTopZ = obj.z_top_mm !== null && obj.z_top_mm !== undefined && obj.z_top_mm !== ""
-          && Number.isFinite(Number(obj.z_top_mm));
-        const zVal = hasTopZ
+      if (Number.isFinite(Number(obj.x_mm)) && Number.isFinite(Number(obj.y_mm))) {
+        const zVal = Number.isFinite(Number(obj.z_top_mm))
           ? Number(obj.z_top_mm)
           : Number(twinScene.getData()?.table_z_mm ?? 0) + Number(obj.height_mm || 0);
         setPinnedCoord({ kind: "object", x_mm: obj.x_mm, y_mm: obj.y_mm, z_mm: zVal });
       }
-      if (ui.loopMode === "auto_remaining") {
-        updateGuideText();
-        twinScene.showNotice("info", "자동 감지 적재 위치(바닥 또는 장애물 윗면)를 클릭하세요.");
-        return;
-      }
-      updateGuideText();
-      twinScene.showNotice("info", `${obj.class || "물체"} 선택됨 — 2단계: 놓을 위치(바닥 또는 장애물 윗면)를 클릭하세요.`);
+      updateDraftSummaryUI();
+      twinScene.showNotice("info", `${obj.class || "물체"} 선택됨 — 놓을 위치(바닥 또는 장애물 위)를 클릭하세요.`);
     },
 
     onPickDestination: (dest) => chooseDestination(dest),
@@ -1760,6 +2176,15 @@ export function initOperatorUI(twinScene) {
 
     onSelectObstacle: (obsId) => {
       ui.selectedObstacleId = obsId || null;
+      if (obsId) setSidebarTab("obstacles");
+      renderObstacleList();
+      renderSelectedObstacleInspector();
+    },
+
+    onObstacleDraft: (obs) => {
+      if (!obs || obs.id !== ui.selectedObstacleId) return;
+      ui.obstacles = ui.obstacles.map((o) => (o.id === obs.id ? { ...obs } : o));
+      renderSelectedObstacleInspector();
     },
 
     onObstacleCommit: (obs) => {
@@ -1768,24 +2193,86 @@ export function initOperatorUI(twinScene) {
 
     onPlaybackState: ({ playing, fraction }) => {
       if (isActiveRun()) return;
-      if (playing) setStatusPill("ok", "미리보기 재생 중");
+      if (playing) setStatusPill("ok", "미리보기 재생");
       else if (fraction >= 0.999) setStatusPill("ok", "미리보기 완료");
     },
   });
 
   // ---- DOM 이벤트 바인딩 ----
+  dom.bmTabs.forEach((btn, idx) => {
+    btn.addEventListener("click", () => setSidebarTab(btn.dataset.sidebarTab));
+    btn.addEventListener("keydown", (event) => {
+      let nextIdx = -1;
+      if (event.key === "ArrowDown" || event.key === "ArrowRight") nextIdx = (idx + 1) % dom.bmTabs.length;
+      else if (event.key === "ArrowUp" || event.key === "ArrowLeft") nextIdx = (idx - 1 + dom.bmTabs.length) % dom.bmTabs.length;
+      else if (event.key === "Home") nextIdx = 0;
+      else if (event.key === "End") nextIdx = dom.bmTabs.length - 1;
+      if (nextIdx >= 0) {
+        event.preventDefault();
+        dom.bmTabs[nextIdx].focus();
+        setSidebarTab(dom.bmTabs[nextIdx].dataset.sidebarTab);
+      }
+    });
+  });
+
   dom.toolBtns.forEach((btn) => {
     btn.addEventListener("click", () => setToolMode(btn.dataset.twinTool));
   });
 
+  // 로봇 탭 컨트롤
+  dom.jogModeBtns.forEach((btn) => {
+    btn.addEventListener("click", () => setJogMode(btn.dataset.jogMode));
+  });
+  dom.jogStepBtns.forEach((btn) => {
+    btn.addEventListener("click", () => setJogStep(Number(btn.dataset.jogStep)));
+  });
+  dom.jogBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const axis = btn.dataset.jogAxis;
+      const dir = Number(btn.dataset.jogDir) || 1;
+      const mode = axis && axis.startsWith("j") ? "joint" : "flange";
+      sendJogRequest({ mode, delta: { axis, step: dir * ui.jogStep } });
+    });
+  });
+  [...dom.flangeInputs, ...dom.jointInputs].forEach((inp) => {
+    inp.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        inp.blur();
+        handleJogApply();
+      }
+    });
+  });
+  dom.jogApplyBtn?.addEventListener("click", handleJogApply);
+  dom.jogHomeBtn?.addEventListener("click", handlePlanHome);
+  dom.syncPoseBtn?.addEventListener("click", handleSyncRealPose);
+  dom.gripOpenBtn?.addEventListener("click", () => sendJogRequest({ mode: "gripper", action: "open" }));
+  dom.gripCloseBtn?.addEventListener("click", () => sendJogRequest({ mode: "gripper", action: "close" }));
+
+  // 장애물 탭 인스펙터
+  [dom.obsInX, dom.obsInY, dom.obsInH, dom.obsInWx, dom.obsInWy, dom.obsInYaw].forEach((inp) => {
+    if (!inp) return;
+    inp.addEventListener("change", () => applyObstacleInspectorEdit());
+    inp.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        inp.blur();
+      }
+    });
+  });
+  dom.obsDeleteSelBtn?.addEventListener("click", () => {
+    if (ui.selectedObstacleId) deleteObstacle(ui.selectedObstacleId);
+  });
+  dom.quickAddBoxBtn?.addEventListener("click", () => setToolMode("add_box"));
+  dom.quickAddCylBtn?.addEventListener("click", () => setToolMode("add_cylinder"));
+  dom.obstaclesClearBtn?.addEventListener("click", clearManualObstacles);
+
   dom.gripperBtns.forEach((btn) => {
     btn.addEventListener("click", () => setGripperAction(btn.dataset.gripperAction));
   });
-
   dom.viaClearBtn?.addEventListener("click", async () => {
     const wasEditing = ui.editingFromDetour || ui.viaPoints.length > 0;
     clearViaPointsState();
-    updateGuideText();
     await replanActiveTask(wasEditing);
   });
 
@@ -1795,6 +2282,12 @@ export function initOperatorUI(twinScene) {
   });
   dom.addMacroBtn?.addEventListener("click", addCurrentTaskToMacro);
   dom.scanBtn?.addEventListener("click", handleScan);
+  dom.ikToggleBtn?.addEventListener("click", () => {
+    const current = typeof twinScene.isIkReachVisible === "function" ? Boolean(twinScene.isIkReachVisible()) : true;
+    const next = !current;
+    if (typeof twinScene.setIkReachVisible === "function") twinScene.setIkReachVisible(next);
+    syncIkToggleUI(next);
+  });
   dom.gridToggleBtn?.addEventListener("click", () => {
     const current = typeof twinScene.isPrecisionGridEnabled === "function"
       ? Boolean(twinScene.isPrecisionGridEnabled())
@@ -1815,7 +2308,7 @@ export function initOperatorUI(twinScene) {
   dom.goBtn?.addEventListener("click", handleApprove);
   dom.stopLoopBtn?.addEventListener("click", async () => {
     const res = await apiCall("/api/twin/stop", {});
-    if (res?.ok) twinScene.showNotice("warn", "현재 구간이 끝나면 루프를 정지합니다.");
+    if (res?.ok) twinScene.showNotice("warn", "현재 구간이 끝나면 정지합니다.");
     startPolling();
   });
 
@@ -1865,36 +2358,61 @@ export function initOperatorUI(twinScene) {
   });
 
   dom.previewAllBtn?.addEventListener("click", previewWholeMacro);
+  dom.autoPreviewBtn?.addEventListener("click", previewWholeMacro);
   dom.clearStepsBtn?.addEventListener("click", () => {
     ui.macroSteps = [];
+    if (ui.activeTask?.action === "macro") clearDraftState();
     renderStepList();
   });
   dom.macroSelect?.addEventListener("change", loadSelectedMacroPreset);
   dom.macroSaveBtn?.addEventListener("click", saveMacroPreset);
   dom.macroDeleteBtn?.addEventListener("click", deleteMacroPreset);
-  dom.obstaclesClearBtn?.addEventListener("click", clearManualObstacles);
 
+  // 전역 단축키: Escape(장애물 생성 취소), Delete/Backspace(선택된 수동 장애물 삭제)
   window.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
-    if (document.querySelector("dialog[open]")) return;
-    if (ui.toolMode === "add_box" || ui.toolMode === "add_cylinder") {
-      setToolMode("pick_place");
+    const hasOpenDialog = Boolean(document.querySelector("dialog[open]"));
+    if (event.key === "Escape") {
+      if (hasOpenDialog) return;
+      if (ui.toolMode === "add_box" || ui.toolMode === "add_cylinder") {
+        setToolMode("pick_place", { preserveSidebarTab: true });
+      }
+      return;
+    }
+    const active = document.activeElement;
+    if (canDeleteSelectedObstacleOnKey({
+      key: event.key,
+      activeTag: active?.tagName || "",
+      isContentEditable: Boolean(active?.isContentEditable),
+      hasOpenDialog,
+      operatorHidden: Boolean(document.getElementById("view-operator")?.hidden),
+      hasModifier: Boolean(event.ctrlKey || event.metaKey || event.altKey),
+      isComposing: Boolean(event.isComposing),
+      selectedObstacle: getSelectedObstacle(),
+    })) {
+      event.preventDefault();
+      deleteObstacle(ui.selectedObstacleId);
     }
   });
 
   // ---- 초기 동기화 ----
-  setToolMode("pick_place");
+  setSidebarTab("robot");
+  setJogMode("flange");
+  setJogStep(10);
+  setToolMode("pick_place", { preserveSidebarTab: true });
   setLoopMode("fixed_sequence");
   renderRepeatControls();
   renderStepList();
   renderObstacleList();
+  renderSelectedObstacleInspector();
   syncGridToggleUI(typeof twinScene.isPrecisionGridEnabled === "function" ? twinScene.isPrecisionGridEnabled() : false);
+  syncIkToggleUI(typeof twinScene.isIkReachVisible === "function" ? twinScene.isIkReachVisible() : true);
   renderCoordBar(null);
   syncModeVisibility();
   refreshControls();
 
   return {
     getState: () => ({ ...ui }),
+    setSidebarTab,
     setToolMode,
     setLoopMode,
     pollRunStatus,
