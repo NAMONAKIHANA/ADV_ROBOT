@@ -76,6 +76,11 @@ FAKE_CLOSE_S = 0.4  # 연습 그리퍼가 DO를 바꾼 뒤 다 닫히거나 열�
 JEGK_MOVE_S = 1.3  # JEGK가 끝에서 끝까지 여닫는 시간(s). 76 mm ÷ (75.8 mm/s × 출하 속도 80%) = 1.25 s를 올림 [계산: 사양값, 실측 전]
 GRIP_DEPTH_BY_CLASS: dict[str, float] = {"원통": 17.0, "주사위": 19.0}  # 물체 이름마다 다른 집는 깊이(mm). 예: {"상자": 15.0, "원통": 23.0}. 여기 없는 이름은 GRIP_DEPTH_MM(D9 앱은 pick_settings.json의 값)을 쓴다
 JAW_OPEN_DIAMETER_MM: float | None = 111.9  # 다 벌렸을 때 세 턱 안쪽 면에 닿는 원의 지름(mm). JRT 2D 도면 JEGK-4276-241001ASSY의 반지름 55.94. 턱에 부품을 덧붙였으면 단 상태에서 재서 바꾼다
+GRIPPER_BODY_LENGTH_MM = 125.0
+GRIPPER_BODY_DIAMETER_MM = 99.0
+GRIPPER_BASE_LENGTH_MM = 69.0
+GRIPPER_BASE_DIAMETER_MM = 80.0
+GRIPPER_ARM_OVERHANG_MM = 12.0
 JAW_THICK_MM: float | None = 8.0  # 턱 두께(mm). 물체 가운데에서 바깥 방향. 같은 도면
 JAW_WIDTH_MM: float | None = 14.0  # 턱 폭(mm). 턱이 움직이는 방향에 직각. 같은 도면
 JAW_CLOSED_DIAMETER_MM: float | None = 35.0  # 다 닫았을 때 세 턱 안쪽 면에 닿는 원의 지름(mm). 같은 도면의 반지름 17.5. 턱에 부품을 덧붙였으면 단 상태에서 재서 바꾼다

@@ -553,7 +553,18 @@ def _open_gripper_tiers(gripper: dict | None, limits) -> tuple[float, float, flo
     thick = float(g.get("thick_mm", 8.0))
     raw_jaw_len = g.get("jaw_length_mm", 28.0)
     jaw_len = float(raw_jaw_len) if raw_jaw_len is not None else 28.0
+    if g.get("body_length_mm") is not None:
+        length_mm = float(g.get("length_mm", getattr(limits, "tool_offset_mm", 172.0)))
+        jaw_len = max(jaw_len, length_mm - float(g["body_length_mm"]))
     return max(0.0, jaw_len), 0.5 * open_d + thick, 0.5 * closed_d + thick
+
+
+def _gripper_body_shape(gripper: dict | None, limits) -> tuple[float, float] | None:
+    g = gripper or {}
+    if g.get("body_length_mm") is None or g.get("body_diameter_mm") is None:
+        return None
+    length_mm = float(g.get("length_mm", getattr(limits, "tool_offset_mm", 172.0)))
+    return min(float(g["body_length_mm"]), length_mm), 0.5 * float(g["body_diameter_mm"])
 
 
 def _point_to_segment_dist_2d(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
@@ -729,6 +740,7 @@ def _check_sample_collisions(
     margin_mm: float,
     jaw_len: float = 0.0,
     body_r: float | None = None,
+    body_shape: tuple[float, float] | None = None,
 ) -> tuple[list[str], list[float] | None]:
     if not active_obs:
         return [], None
@@ -777,6 +789,12 @@ def _check_sample_collisions(
                 elif held_r > 0.0 and _tool_cylinder_hits_obstacle(held_top_pos, bottom_pos, held_r, obs, margin_mm):
                     hit = True
                     candidate_pt = bottom_pos
+            if not hit and body_shape is not None:
+                body_len, shape_r = body_shape
+                body_end = flange_pos + tool_z * body_len
+                if _tool_cylinder_hits_obstacle(flange_pos, body_end, shape_r, obs, margin_mm):
+                    hit = True
+                    candidate_pt = body_end
 
         if not hit:
             for link_idx in range(6):
@@ -840,6 +858,7 @@ def check_linear_segment(
     active_obs = [o for o in obstacles if o.get("enabled", True) and o["id"] not in ignore_obs_ids]
     gripper_len, gripper_r, held_r, grip_d, protrude = _gripper_volumes(gripper, limits, held_obj)
     jaw_len, _, body_r = _open_gripper_tiers(gripper, limits) if held_r <= 0.0 else (0.0, 0.0, None)
+    body_shape = _gripper_body_shape(gripper, limits)
 
     seed = np.asarray(start_joints, dtype=float)
     q0 = rv.solve(dh, seed, start_mat @ to_flange)
@@ -878,7 +897,7 @@ def check_linear_segment(
         gripper_len=gripper_len, gripper_r=gripper_r, held_r=held_r,
         grip_d=grip_d, protrude=protrude, is_vertical=is_vertical,
         landing_obs_id=landing_obs_id, landing_z_mm=landing_z_mm, margin_mm=margin_mm,
-        jaw_len=jaw_len, body_r=body_r,
+        jaw_len=jaw_len, body_r=body_r, body_shape=body_shape,
     )
     if hit0:
         return {
@@ -941,7 +960,7 @@ def check_linear_segment(
             gripper_len=gripper_len, gripper_r=gripper_r, held_r=held_r,
             grip_d=grip_d, protrude=protrude, is_vertical=is_vertical,
             landing_obs_id=landing_obs_id, landing_z_mm=landing_z_mm, margin_mm=margin_mm,
-            jaw_len=jaw_len, body_r=body_r,
+            jaw_len=jaw_len, body_r=body_r, body_shape=body_shape,
         )
         joints_seq.append(np.round(q, 3).tolist())
         if hit_ids:
@@ -1343,6 +1362,9 @@ def plan_transit(
     active_obs = [o for o in obstacles if o.get("enabled", True) and o["id"] not in ignore_ids]
     gripper_len, gripper_r, held_r, _grip_d, protrude = _gripper_volumes(gripper, limits, held_obj)
     tool_r = max(gripper_r, held_r)
+    body_shape = _gripper_body_shape(gripper, limits)
+    if body_shape is not None:
+        tool_r = max(tool_r, body_shape[1])
     obs_by_id = {o["id"]: o for o in active_obs}
     warning = f"충돌 경고: 장애물 '{_obs_labels(hit_ids, active_obs)}'({', '.join(hit_ids)})과 간섭합니다."
 
@@ -2870,7 +2892,7 @@ def plan_jog(
             gripper_len=gripper_len, gripper_r=gripper_r, held_r=held_r,
             grip_d=grip_d, protrude=protrude, is_vertical=False,
             landing_obs_id=None, landing_z_mm=None,
-            margin_mm=SAFETY_MARGIN_MM, jaw_len=jaw_len, body_r=body_r,
+            margin_mm=SAFETY_MARGIN_MM, jaw_len=jaw_len, body_r=body_r, body_shape=_gripper_body_shape(gripper, limits),
         )
         if hit_ids:
             return {

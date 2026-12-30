@@ -1,5 +1,5 @@
 "use strict";
-// D9 협동로봇 제어 화면. 서버(app.py)의 /api/만 부른다. 로봇을 움직이는 요청은 확인 창을 거친 뒤에만 보낸다.
+// ADV_ROBOT 협동로봇 제어 화면. 서버(app.py)의 /api/만 부른다. 로봇을 움직이는 요청은 확인 창을 거친 뒤에만 보낸다.
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const STATUS_TEXT = { ok: "통과", fail: "실패", warn: "경고" };
@@ -385,7 +385,7 @@ function showOverrides(used) {
   const box = $("#overrides");
   const keys = Object.entries(used || {});
   box.hidden = !keys.length;
-  box.textContent = keys.length ? `D9 설정값 사용(pick_settings.json): ${keys.map(([k, v]) => `${k} ${v}`).join(", ")}` : "";
+  box.textContent = keys.length ? `설정값 사용(pick_settings.json): ${keys.map(([k, v]) => `${k} ${v}`).join(", ")}` : "";
 }
 
 function prepared(data) {

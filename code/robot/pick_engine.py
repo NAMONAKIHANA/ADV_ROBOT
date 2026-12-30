@@ -146,6 +146,9 @@ def gripper_shape(root: Path | None, real: bool, limits) -> tuple[dict | None, s
         "tip": np.linalg.inv(to_flange).round(3).tolist(), "length_mm": limits.tool_offset_mm, "jaw_offset_deg": float(offset),
         "open_mm": sizes[0], "closed_mm": sizes[1], "thick_mm": sizes[2], "width_mm": sizes[3],
         "jaw_length_mm": min(jaw.JAW_LENGTH_MM or JAW_DRAW_LENGTH_MM, limits.tool_offset_mm),
+        "body_length_mm": jaw.GRIPPER_BODY_LENGTH_MM, "body_diameter_mm": jaw.GRIPPER_BODY_DIAMETER_MM,
+        "base_length_mm": jaw.GRIPPER_BASE_LENGTH_MM, "base_diameter_mm": jaw.GRIPPER_BASE_DIAMETER_MM,
+        "arm_overhang_mm": jaw.GRIPPER_ARM_OVERHANG_MM,
     }, ""
 
 

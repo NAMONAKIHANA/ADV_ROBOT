@@ -1,4 +1,4 @@
-// D9 시연 앱 — 디지털 트윈 3D 씬 컨트롤러.
+// ADV_ROBOT 시연 앱 — 디지털 트윈 3D 씬 컨트롤러.
 // - /api/twin이 준 베이스 좌표(mm)로 작업 범위·HCR-3A·그리퍼·카메라·사진·물체·장애물·경로를 그린다.
 // - twin/gizmo.js와 결합해 3D 기즈모(바닥+수직 Z 화살표), 장애물 충돌 펄스, 우회 경로 튜브, 플로팅 확인 버튼 앵커를 제공한다.
 // - Task 7(twin/operator_ui.js)이 window.twinScene / export twinScene 인터페이스를 사용한다.
@@ -122,6 +122,7 @@ let photoMesh = null;
 let cut = null;
 let seen = [];
 let tool = null;
+const CAMERA_BODY_MM = { width: 145, thickness: 51, height: 85 };
 let gripper = null;
 let wristCam = null;
 let heldById = new Map();  // object.id -> { mesh, text, badge, at, yaw, up, height, homeInv }
@@ -640,27 +641,37 @@ function addGripper(g) {
   const group = new THREE.Group();
   const r = g.open_mm / 2;
   const len = g.jaw_length_mm;
+  const bodyLen = Math.min(g.body_length_mm ?? Infinity, g.length_mm - len);
+  const holderLen = Math.max(4, g.length_mm - len - bodyLen);
+  const overhang = g.arm_overhang_mm ?? 0;
   const arms = [];
   group.matrixAutoUpdate = false;
   if (g.length_mm > len) {
-    const body = new THREE.Mesh(
-      new THREE.CylinderGeometry(g.closed_mm / 2 + g.thick_mm, g.closed_mm / 2 + g.thick_mm, g.length_mm - len, 24),
-      mat(COLORS.body),
-    );
-    body.rotation.x = Math.PI / 2;
-    body.position.z = -(g.length_mm + len) / 2;
-    group.add(body);
+    const bodyR = (g.body_diameter_mm ?? g.closed_mm + 2 * g.thick_mm) / 2;
+    const baseR = (g.base_diameter_mm ?? 2 * bodyR) / 2;
+    const baseLen = Math.min(g.base_length_mm ?? 0, bodyLen);
+    [[baseR, baseLen, 0], [bodyR, bodyLen - baseLen, baseLen]].forEach(([radius, height, start]) => {
+      if (height <= 0) return;
+      const part = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, height, 24), mat(COLORS.body));
+      part.rotation.x = Math.PI / 2;
+      part.position.z = -g.length_mm + start + height / 2;
+      group.add(part);
+    });
   }
   for (let n = 0; n < 3; n += 1) {
     const arm = new THREE.Group();
     arm.rotation.z = (-(g.jaw_offset_deg + n * 120) * Math.PI) / 180;
     const jaw = new THREE.Mesh(new THREE.BoxGeometry(g.thick_mm, g.width_mm, len), mat(COLORS.jaw));
     jaw.position.set(r + g.thick_mm / 2, 0, -len / 2);
-    const foot = new THREE.Mesh(new THREE.BoxGeometry(r + g.thick_mm, g.width_mm, 4), mat(COLORS.body));
-    foot.position.set((r + g.thick_mm) / 2, 0, -len - 2);
+    const footLen = g.thick_mm + 2 * overhang;
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(footLen, g.width_mm * 1.5, holderLen), mat(COLORS.body));
+    foot.position.set(r + g.thick_mm / 2, 0, -len - holderLen / 2);
+    const link = new THREE.Mesh(new THREE.BoxGeometry(1, g.width_mm, g.width_mm), mat(COLORS.body));
+    const linkBase = new THREE.Vector2(g.closed_mm / 2 + g.thick_mm, -len - holderLen - g.width_mm);
+    const linkEndZ = -len - holderLen / 2;
     const guide = line([new THREE.Vector3(), new THREE.Vector3(r, 0, 0)], COLORS.guide);
-    arm.add(jaw, foot, guide);
-    arms.push({ jaw, foot, guide });
+    arm.add(jaw, foot, link, guide);
+    arms.push({ jaw, foot, link, linkBase, linkEndZ, guide });
     group.add(arm);
   }
   [g.open_mm, g.closed_mm].forEach((d) => {
@@ -673,7 +684,7 @@ function addGripper(g) {
   group.add(label("그리퍼", new THREE.Vector3(0, 0, -g.length_mm / 2), COLORS.jaw, 12));
   robotAttachGroup.add(group);
   gripper = { group, tip: new THREE.Matrix4().set(...g.tip.flat()), arms, shape: g };
-  currentJawR = r;
+  setJaws(r);
 }
 
 function setJaws(r) {
@@ -682,10 +693,14 @@ function setJaws(r) {
   const open = g.open_mm / 2;
   const clampedR = Math.max(g.closed_mm / 2, Math.min(open, r));
   currentJawR = clampedR;
-  gripper.arms.forEach(({ jaw, foot, guide }) => {
+  gripper.arms.forEach(({ jaw, foot, link, linkBase, linkEndZ, guide }) => {
     jaw.position.x = clampedR + g.thick_mm / 2;
-    foot.scale.x = (clampedR + g.thick_mm) / (open + g.thick_mm);
-    foot.position.x = (clampedR + g.thick_mm) / 2;
+    foot.position.x = clampedR + g.thick_mm / 2;
+    const dx = foot.position.x - linkBase.x;
+    const dz = linkEndZ - linkBase.y;
+    link.scale.x = Math.hypot(dx, dz);
+    link.position.set(linkBase.x + dx / 2, 0, linkBase.y + dz / 2);
+    link.rotation.y = -Math.atan2(dz, dx);
     guide.scale.x = clampedR / open;
   });
 }
@@ -699,6 +714,20 @@ function buildRobotAttachments(d) {
   const canShowLinks = Boolean(model && (d.current_joints || d.home_joints));
   robotLinksGroup.visible = canShowLinks;
   if (canShowLinks && d.gripper) addGripper(d.gripper);
+}
+
+function alignWristCamera(matrix, lens, right, flange) {
+  const inverse = flange.clone().invert();
+  const at = lens.clone().applyMatrix4(inverse);
+  const side = right.clone().transformDirection(inverse);
+  if (Math.abs(at.x) < Math.abs(at.y)) at.x = 0;
+  else at.y = 0;
+  const width = Math.abs(side.x) >= Math.abs(side.y)
+    ? new THREE.Vector3(Math.sign(side.x), 0, 0)
+    : new THREE.Vector3(0, Math.sign(side.y), 0);
+  const axis = new THREE.Vector3(0, 0, 1);
+  at.z -= CAMERA_BODY_MM.height / 2;
+  matrix.makeBasis(width, new THREE.Vector3().crossVectors(axis, width), axis).setPosition(at).premultiply(flange);
 }
 
 function buildCamera(d, z0, buildStamp) {
@@ -725,13 +754,15 @@ function buildCamera(d, z0, buildStamp) {
   c.forEach((q) => worldGroup.add(line([p, q], COLORS.camera, false, { opacity: 0.45 })));
   worldGroup.add(line([...c, c[0]], COLORS.camera), label("찍힌 범위", c[3].clone().add(new THREE.Vector3(0, 0, 12)), COLORS.camera, 12));
   if (onTable && d.photo) addPhoto(d.photo, hit, d.photo_fill, d.frame_id, buildStamp);
-  const body = new THREE.Mesh(new THREE.BoxGeometry(84, 56, 46), mat(COLORS.camera));
+  const body = new THREE.Mesh(new THREE.BoxGeometry(CAMERA_BODY_MM.width, CAMERA_BODY_MM.thickness, CAMERA_BODY_MM.height), mat(COLORS.camera));
   body.matrixAutoUpdate = false;
-  body.matrix.makeBasis(right, down, look).setPosition(p);
-  const text = label(cam.on_wrist ? "카메라 (손목)" : "카메라 (고정)", p.clone().add(new THREE.Vector3(0, 0, 74)), COLORS.camera, 13);
+  body.matrix.makeBasis(right, down, look).setPosition(p.clone().addScaledVector(look, -CAMERA_BODY_MM.height / 2));
+  const text = label(cam.on_wrist ? "카메라 (손목)" : "카메라 (고정)", p.clone().add(new THREE.Vector3(0, 0, CAMERA_BODY_MM.height + 28)), COLORS.camera, 13);
   if (cam.on_wrist && model && d.home_joints) {
     robotAttachGroup.add(body, text);
-    wristCam = { body, text, local: linkFrames(model.dh, d.home_joints)[5].invert().multiply(body.matrix) };
+    const frames = linkFrames(model.dh, d.home_joints);
+    alignWristCamera(body.matrix, p, right, frames[6]);
+    wristCam = { body, text, local: frames[5].clone().invert().multiply(body.matrix) };
   } else {
     worldGroup.add(body, text);
   }

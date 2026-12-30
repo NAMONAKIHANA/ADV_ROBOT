@@ -142,7 +142,7 @@ def _fallback_limits(rio):
         practice=True,
         ip=None,
         z_min_mm=15.0,
-        workspace_mm=((0.0, 450.0), (-480.0, -100.0), (15.0, 320.0)),
+        workspace_mm=((0.0, 450.0), (-480.0, 0.0), (15.0, 320.0)),
         speed_max_mm_s=20.0,
         timeout_s=60.0,
         tool_rotation_deg=(180.0, 0.0, -76.456),

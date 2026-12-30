@@ -385,15 +385,15 @@ class TestTwinPlanner(unittest.TestCase):
 
         # Centered 15 mm outside workspace X max (450): left face sits at x = 445 mm
         outer_obs = _make_obs("obs_outer", 465.0, -220.0, 40.0, 40.0, 200.0)
-        start_pose = self.robot_io.Pose(435.0, -160.0, 140.0, self.limits.tool_rotation_deg)
+        start_pose = self.robot_io.Pose(410.0, -120.0, 140.0, self.limits.tool_rotation_deg)
         start_q = _solve_pose(self.robot_view, self.dh, self.to_flange, self.home_joints, start_pose)
-        held = {**_make_cylinder("obj_1", 435.0, -160.0, height_mm=40.0, diam_mm=40.0), "grip_depth_mm": 17.0}
+        held = {**_make_cylinder("obj_1", 410.0, -120.0, height_mm=40.0, diam_mm=40.0), "grip_depth_mm": 17.0}
 
         vault = tp.PlanVault()
         res = tp.plan_request(
             {
                 "action": "direct_move",
-                "target": {"x_mm": 435.0, "y_mm": -280.0, "z_mm": 140.0},
+                "target": {"x_mm": 410.0, "y_mm": -320.0, "z_mm": 140.0},
                 "held_obj": held,
             },
             root=CODE_ROOT,
@@ -410,7 +410,7 @@ class TestTwinPlanner(unittest.TestCase):
         self.assertEqual(res["status"], "detour_proposed")
         self.assertIs(res["collision"], True)
         self.assertIn("obs_outer", res["colliding_obstacles"])
-        self.assertTrue(any(wp["x_mm"] < 435.0 for wp in res["safe_path"]))
+        self.assertTrue(any(wp["x_mm"] < 410.0 for wp in res["safe_path"]))
         _assert_inside_workspace(self, self.limits, res["safe_path"])
         _assert_joints_continuous(self, self.robot_view.JUMP_DEG, res["path_joints"])
 
@@ -722,7 +722,7 @@ class TestTwinPlanner(unittest.TestCase):
         # while a tall pillar prevents pure Candidate A over-the-top (Z_over=303 unreachable).
         # Candidate C (4-layer 3D A*) climbs to Z=230 and routes around the pillar.
         wall = _make_obs("wall_full", 225.0, -260.0, 460.0, 30.0, 125.0)
-        pillar = _make_obs("pillar_tall", 200.0, -260.0, 40.0, 40.0, 240.0)
+        pillar = _make_obs("pillar_tall", 180.0, -260.0, 40.0, 40.0, 240.0)
         start_pose = self.robot_io.Pose(150.0, -160.0, 140.0, self.limits.tool_rotation_deg)
         start_q = _solve_pose(self.robot_view, self.dh, self.to_flange, self.home_joints, start_pose)
         held = {**_make_cylinder("obj_1", 150.0, -160.0, height_mm=40.0, diam_mm=40.0), "grip_depth_mm": 17.0}
@@ -732,7 +732,7 @@ class TestTwinPlanner(unittest.TestCase):
             self.to_flange,
             self.limits,
             start_pose,
-            self.robot_io.Pose(260.0, -340.0, 140.0, self.limits.tool_rotation_deg),
+            self.robot_io.Pose(260.0, -330.0, 140.0, self.limits.tool_rotation_deg),
             start_q,
             [wall, pillar],
             gripper=self.gripper,
@@ -934,12 +934,13 @@ class TestTwinPlanner(unittest.TestCase):
         # Vertical open gripper at (200, -250, z=100): jaw zone z=[100..128] R=63.95, body zone z=[128..272] R=25.5.
         # Obstacle floating at z=[150..230] with left face at x=250 (50 mm from axis):
         # clears body (25.5 + 15 = 40.5 < 50) and is above jaw zone (150 >= 128 + 15) -> must PASS.
+        gripper = {k: v for k, v in self.gripper.items() if k != "body_length_mm"}
         pose = self.robot_io.Pose(200.0, -250.0, 100.0, self.limits.tool_rotation_deg)
         q = _solve_pose(self.robot_view, self.dh, self.to_flange, self.home_joints, pose)
         obs_body_clear = _make_obs("high_side", 280.0, -250.0, 60.0, 40.0, 80.0, z_base_mm=150.0)
         chk_ok = tp.check_linear_segment(
             self.dh, self.to_flange, self.limits, pose, pose, q, [obs_body_clear],
-            gripper=self.gripper, held_obj=None,
+            gripper=gripper, held_obj=None,
         )
         self.assertTrue(chk_ok["ok"], chk_ok)
 
@@ -947,7 +948,7 @@ class TestTwinPlanner(unittest.TestCase):
         obs_body_hit = _make_obs("high_hit", 265.0, -250.0, 60.0, 40.0, 80.0, z_base_mm=150.0)
         chk_hit = tp.check_linear_segment(
             self.dh, self.to_flange, self.limits, pose, pose, q, [obs_body_hit],
-            gripper=self.gripper, held_obj=None,
+            gripper=gripper, held_obj=None,
         )
         self.assertFalse(chk_hit["ok"])
         self.assertIn("high_hit", chk_hit["colliding_ids"])
@@ -956,13 +957,35 @@ class TestTwinPlanner(unittest.TestCase):
         obs_jaw_hit = _make_obs("low_jaw_hit", 280.0, -250.0, 60.0, 40.0, 25.0, z_base_mm=100.0)
         chk_jaw_hit = tp.check_linear_segment(
             self.dh, self.to_flange, self.limits, pose, pose, q, [obs_jaw_hit],
-            gripper=self.gripper, held_obj=None,
+            gripper=gripper, held_obj=None,
         )
         self.assertFalse(chk_jaw_hit["ok"])
         self.assertIn("low_jaw_hit", chk_jaw_hit["colliding_ids"])
 
         # Explicit jaw_length_mm=None falls back to 28.0 mm default.
         self.assertEqual(tp._open_gripper_tiers({"jaw_length_mm": None}, self.limits)[0], 28.0)
+
+    def test_gripper_body_size_blocks_side_obstacles(self) -> None:
+        import twin_planner as tp
+
+        gripper = {
+            **self.gripper, "length_mm": 172.0, "jaw_length_mm": 28.0, "body_length_mm": 125.0,
+            "body_diameter_mm": 99.0,
+        }
+        held = {"id": "held", "long_mm": 40.0, "short_mm": 40.0, "height_mm": 40.0, "grip_depth_mm": 17.0}
+        pose = self.robot_io.Pose(200.0, -250.0, 100.0, self.limits.tool_rotation_deg)
+        q = _solve_pose(self.robot_view, self.dh, self.to_flange, self.home_joints, pose)
+        cases = (
+            (None, 165.0, 60.0, False), (None, 165.0, 68.0, True),
+            (None, 146.0, 75.0, False), (None, 146.0, 82.0, True),
+            (held, 165.0, 60.0, False), (held, 165.0, 68.0, True),
+        )
+        for held_obj, z_base, gap, ok in cases:
+            obs = _make_obs("side", 200.0 + gap + 30.0, -250.0, 60.0, 40.0, 60.0, z_base_mm=z_base)
+            chk = tp.check_linear_segment(
+                self.dh, self.to_flange, self.limits, pose, pose, q, [obs], gripper=gripper, held_obj=held_obj,
+            )
+            self.assertEqual(chk["ok"], ok, (held_obj is not None, z_base, gap, chk))
 
     def test_repick_object_from_obstacle_top_and_home_after_stack(self) -> None:
         import twin_planner as tp
