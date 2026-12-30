@@ -2,7 +2,7 @@
 
 Mech-Eye 3D 카메라와 HCR-3A 로봇으로 물체를 찾아 옮기는 앱과 디지털 트윈.
 
-[비전AI 로봇실습 코드](https://github.com/NAMONAKIHANA/vision-ai-robot-lab)를 바탕으로 시작했다. 날짜별(D1~D9) 실습 안내와 코드는 그 저장소에 있다.
+[비전AI 로봇실습 코드](https://github.com/NAMONAKIHANA/vision-ai-robot-lab)를 바탕으로 시작했다. 
 
 기획안: [Google Docs](https://docs.google.com/document/d/1H02CnYk0XwdiUjPXw7Y5OmtYAf03TOpq2Jo5P2d8h8k/edit?tab=t.3i0pdj3m6iff)
 

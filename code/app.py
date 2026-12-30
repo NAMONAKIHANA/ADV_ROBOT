@@ -1,4 +1,4 @@
-"""D9 시연 앱 — D1~D8 결과를 읽어 점검하고, 촬영 → 검출 → 경로 → 확인 → 동작으로 물체를 집어 옮긴다.
+"""ADV_ROBOT 시연 앱 — D1~D8 결과를 읽어 점검하고, 촬영 → 검출 → 경로 → 확인 → 동작으로 물체를 집어 옮긴다.
 
 실행: python app.py real       (카메라, HCR-3A, 그리퍼. 조가 스스로 실행한다)
 - 이 컴퓨터(127.0.0.1)에서만 열린다. 화면은 app/ 폴더, API는 /api/ 아래다
@@ -66,6 +66,11 @@ DEFAULT_GRIPPER = {
     "thick_mm": 8.0,
     "width_mm": 14.0,
     "jaw_length_mm": 28.0,
+    "body_length_mm": 125.0,
+    "body_diameter_mm": 99.0,
+    "base_length_mm": 69.0,
+    "base_diameter_mm": 80.0,
+    "arm_overhang_mm": 12.0,
 }
 
 
@@ -2494,7 +2499,7 @@ def make_server(app: App, port: int = PORT) -> ThreadingHTTPServer:
 def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(description="D9 시연 앱 / 디지털 트윈")
+    parser = argparse.ArgumentParser(description="ADV_ROBOT 시연 앱 / 디지털 트윈")
     parser.add_argument("mode", choices=("real", "sim"), help="실행 모드 (real 또는 sim)")
     parser.add_argument("--port", type=int, default=PORT, help="서버 포트 (기본 8765)")
     parser.add_argument("--no-browser", action="store_true", help="브라우저를 자동으로 열지 않음")
@@ -2504,7 +2509,7 @@ def main() -> None:
     server = make_server(app, port=args.port)
     url = f"http://{HOST}:{server.server_address[1]}/"
     label = "실제 장비" if real else "시뮬레이션"
-    print(f"D9 시연 앱 — {label} 모드: {url}  (끝내려면 이 창에서 Ctrl+C)")
+    print(f"ADV_ROBOT 시연 앱 — {label} 모드: {url}  (끝내려면 이 창에서 Ctrl+C)")
     if not args.no_browser:
         webbrowser.open(url)
     try:

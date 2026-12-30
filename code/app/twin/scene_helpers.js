@@ -1,4 +1,4 @@
-// D9 디지털 트윈 — 순수 계산 헬퍼 (DOM / Three.js 비의존 ES 모듈).
+// ADV_ROBOT 디지털 트윈 — 순수 계산 헬퍼 (DOM / Three.js 비의존 ES 모듈).
 // Node.js 단위 테스트(t06_twin_frontend_helpers.mjs)와 브라우저 3D 씬/기즈모에서 공용으로 사용한다.
 
 const DEFAULT_WS_BOX = [[-500, 500], [-500, 500], [15, 350]];

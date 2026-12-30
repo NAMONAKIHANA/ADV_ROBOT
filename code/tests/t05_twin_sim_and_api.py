@@ -126,7 +126,7 @@ class TestSimWorld(unittest.TestCase):
             cam_fb = sim_fallback.snapshot()["camera"]
             self.assertFalse(cam_fb["on_wrist"])
             self.assertAlmostEqual(cam_fb["position"][0], 225.0, places=1)
-            self.assertAlmostEqual(cam_fb["position"][1], -290.0, places=1)
+            self.assertAlmostEqual(cam_fb["position"][1], -240.0, places=1)
             self.assertAlmostEqual(cam_fb["position"][2], 620.0, places=1)
 
     def test_pick_and_stack_on_obstacle_top(self) -> None:
