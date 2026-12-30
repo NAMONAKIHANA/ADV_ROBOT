@@ -2483,7 +2483,18 @@ class App:
             tip_xyz_rot = rv.matrix_pose(rv.pose_matrix(target) @ to_flange_inv)
         else:
             if any(abs(v) > 360.0 for v in target):
-                return {"ok": False, "requires_confirm": True, "reason": "관절 각도는 -360° ~ +360° 범위여야 합니다."}
+                return {
+                    "ok": False,
+                    "applied": False,
+                    "requires_confirm": True,
+                    "mode": mode,
+                    "collision": False,
+                    "colliding_obstacles": [],
+                    "collision_point": None,
+                    "current_joints": cur_joints,
+                    "current_flange_pose": [round(float(v), 2) + 0.0 for v in cur_flange],
+                    "reason": "관절 각도는 -360° ~ +360° 범위여야 합니다.",
+                }
             tip_xyz_rot = rv.matrix_pose(rv.link_frames(dh, target)[6] @ to_flange_inv)
         plan_req = {
             "action": "direct_move",
@@ -2516,7 +2527,11 @@ class App:
             "applied": False,
             "requires_confirm": True,
             "mode": mode,
+            "target": dict(plan_req["target"]),
             "plan": plan,
+            "collision": bool(plan.get("collision")),
+            "colliding_obstacles": list(plan.get("colliding_obstacles") or []),
+            "collision_point": plan.get("collision_point"),
             "current_joints": cur_joints,
             "current_flange_pose": [round(float(v), 2) + 0.0 for v in cur_flange],
             "reason": plan.get("reason", ""),

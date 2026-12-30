@@ -2645,8 +2645,8 @@ def compute_ik_reach_map(
 
     cols = max(1, int(math.ceil((x_max - x_min) / step)))
     rows = max(1, int(math.ceil((y_max - y_min) / step)))
-    xs = [min(x_max, x_min + (c + 0.5) * step) for c in range(cols)]
-    ys = [min(y_max, y_min + (r + 0.5) * step) for r in range(rows)]
+    xs = [0.5 * ((x_min + c * step) + min(x_max, x_min + (c + 1) * step)) for c in range(cols)]
+    ys = [0.5 * ((y_min + r * step) + min(y_max, y_min + (r + 1) * step)) for r in range(rows)]
 
     rot_mat = rv.rotation(*rot)
     flange_rot_offset = rot_mat @ to_flange[:3, 3]

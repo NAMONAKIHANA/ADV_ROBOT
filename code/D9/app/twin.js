@@ -9,8 +9,12 @@ import { initOperatorUI } from "./twin/operator_ui.js";
 import {
   classifyDraftPlanAlert,
   computeHeldCenterZ,
+  computeIkOverlayCellRect,
+  computeIkOverlayMetrics,
   computeObjectZBase,
   computeSegmentArrowSpecs,
+  createJogAnimController,
+  resolveGripperJawHalfGapMm,
   selectSequentialPathBadges,
   stepJointsLerp,
 } from "./twin/scene_helpers.js";
@@ -160,7 +164,7 @@ let liveHeldCarryDz = 17;
 let precisionGridEnabled = false;
 let ikReachVisible = true;
 let isRunning = false;
-let jogAnim = null; // { path: number[][], startedMs: number, durationMs: number, finalPatch: object|null }
+const jogAnimCtrl = createJogAnimController();
 
 const COORD_KIND_LABELS = {
   object: "물체",
@@ -528,20 +532,9 @@ function buildIkReachOverlay(d, z0) {
   disposeGroup(ikReachGroup);
   ikReachGroup.visible = ikReachVisible;
   const rmap = d?.ik_reach_map;
-  if (!rmap || !Array.isArray(rmap.reachable) || !rmap.cols || !rmap.rows) return;
-  const cols = Number(rmap.cols);
-  const rows = Number(rmap.rows);
-  const xMin = Number(rmap.x_min);
-  const xMax = Number(rmap.x_max);
-  const yMin = Number(rmap.y_min);
-  const yMax = Number(rmap.y_max);
-  const spanX = xMax - xMin;
-  const spanY = yMax - yMin;
-  if (!(spanX > 0 && spanY > 0 && cols > 0 && rows > 0)) return;
-
-  const pxPerCell = 16;
-  const w = cols * pxPerCell;
-  const h = rows * pxPerCell;
+  const metrics = computeIkOverlayMetrics(rmap, 16);
+  if (!metrics) return;
+  const { cols, rows, xMin, xMax, yMin, yMax, spanX, spanY, width: w, height: h } = metrics;
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
@@ -569,13 +562,15 @@ function buildIkReachOverlay(d, z0) {
     return Number(rmap.reachable[r * cols + c]) === 0;
   };
 
-  // PlaneGeometry UV y=1 maps to top (canvas y=0) -> world yMax, so row r maps to canvas y = (rows - 1 - r) * pxPerCell
+  // Each cell (c, r) maps to its exact clipped world span so overlay aligns 1:1 with isPointReachableInMap
   ctx.fillStyle = pattern;
   for (let r = 0; r < rows; r += 1) {
-    const cy = (rows - 1 - r) * pxPerCell;
     for (let c = 0; c < cols; c += 1) {
       if (!isUnreach(c, r)) continue;
-      ctx.fillRect(c * pxPerCell, cy, pxPerCell, pxPerCell);
+      const rect = computeIkOverlayCellRect(c, r, rmap, metrics);
+      if (rect && rect.w > 0 && rect.h > 0) {
+        ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+      }
     }
   }
 
@@ -584,14 +579,15 @@ function buildIkReachOverlay(d, z0) {
   ctx.lineWidth = 2.5;
   ctx.beginPath();
   for (let r = 0; r < rows; r += 1) {
-    const cy = (rows - 1 - r) * pxPerCell;
     for (let c = 0; c < cols; c += 1) {
       if (!isUnreach(c, r)) continue;
-      const cx = c * pxPerCell;
-      if (c > 0 && !isUnreach(c - 1, r)) { ctx.moveTo(cx, cy); ctx.lineTo(cx, cy + pxPerCell); }
-      if (c < cols - 1 && !isUnreach(c + 1, r)) { ctx.moveTo(cx + pxPerCell, cy); ctx.lineTo(cx + pxPerCell, cy + pxPerCell); }
-      if (r < rows - 1 && !isUnreach(c, r + 1)) { ctx.moveTo(cx, cy); ctx.lineTo(cx + pxPerCell, cy); }
-      if (r > 0 && !isUnreach(c, r - 1)) { ctx.moveTo(cx, cy + pxPerCell); ctx.lineTo(cx + pxPerCell, cy + pxPerCell); }
+      const rect = computeIkOverlayCellRect(c, r, rmap, metrics);
+      if (!rect || rect.w <= 0 || rect.h <= 0) continue;
+      const { x: cx, y: cy, w: cw, h: ch } = rect;
+      if (c > 0 && !isUnreach(c - 1, r)) { ctx.moveTo(cx, cy); ctx.lineTo(cx, cy + ch); }
+      if (c < cols - 1 && !isUnreach(c + 1, r)) { ctx.moveTo(cx + cw, cy); ctx.lineTo(cx + cw, cy + ch); }
+      if (r < rows - 1 && !isUnreach(c, r + 1)) { ctx.moveTo(cx, cy); ctx.lineTo(cx + cw, cy); }
+      if (r > 0 && !isUnreach(c, r - 1)) { ctx.moveTo(cx, cy + ch); ctx.lineTo(cx + cw, cy + ch); }
     }
   }
   ctx.stroke();
@@ -1527,7 +1523,7 @@ function rebuildPlaybackFrames() {
 function needsAnimLoop() {
   if (!isStageVisible()) return false;
   if (playing) return true;
-  if (jogAnim) return true;
+  if (jogAnimCtrl.isActive()) return true;
   if (liveInterpActive && liveTargetJoints && !reducedMotionQuery.matches) return true;
   if ((collidingIds.size > 0 || collisionSphere) && !reducedMotionQuery.matches) return true;
   return false;
@@ -1586,21 +1582,13 @@ function tickAnim(nowMs) {
     }
   }
 
-  if (jogAnim && model) {
-    const elapsed = Math.max(0, nowMs - jogAnim.startedMs);
-    const frac = jogAnim.durationMs > 0 ? Math.min(1, elapsed / jogAnim.durationMs) : 1;
-    const eased = 1 - Math.pow(1 - frac, 3);
-    const path = jogAnim.path;
-    const maxIdx = path.length - 1;
-    const fIdx = eased * maxIdx;
-    const i0 = Math.min(maxIdx, Math.floor(fIdx));
-    const i1 = Math.min(maxIdx, Math.ceil(fIdx));
-    const t = fIdx - i0;
-    const q = path[i0].map((v, k) => v + (path[i1][k] - v) * t);
-    applyLiveVisualPose(q, jogAnim.heldId, "조그 이동", liveHeldCarryDz);
-    if (frac >= 1) {
-      const donePatch = jogAnim.finalPatch;
-      jogAnim = null;
+  if (jogAnimCtrl.isActive() && model) {
+    const step = jogAnimCtrl.step(nowMs);
+    if (step.joints) {
+      applyLiveVisualPose(step.joints, step.heldId, "조그 이동", liveHeldCarryDz);
+    }
+    if (step.done) {
+      const donePatch = step.finalPatch;
       if (donePatch) {
         applyScenePatch({
           current_joints: donePatch.current_joints,
@@ -1901,6 +1889,7 @@ async function load(options = {}) {
   }
   drawn += 1;
   const stamp = drawn;
+  jogAnimCtrl.cancel();
   playing = false;
   liveInterpActive = false;
   liveTargetJoints = null;
@@ -2065,6 +2054,7 @@ function highlightCollidingObstacles(ids) {
 }
 
 function setDraftPlan(planResult, options = {}) {
+  jogAnimCtrl.cancel();
   playing = false;
   liveInterpActive = false;
   draftPlan = planResult || null;
@@ -2101,6 +2091,7 @@ function setDraftPlan(planResult, options = {}) {
 }
 
 function clearDraftPlan() {
+  jogAnimCtrl.cancel();
   playing = false;
   liveInterpActive = false;
   stopAnimLoop();
@@ -2131,15 +2122,11 @@ function applyLiveVisualPose(q, heldObjectId = null, labelText = null, carryDz =
   if (gripper) {
     const g = gripper.shape;
     const entry = heldObjectId ? heldById.get(String(heldObjectId)) : null;
-    if (heldObjectId) {
-      const targetR = Math.min(
-        g.open_mm / 2,
-        Math.max(g.closed_mm / 2, entry?.obj?.short_mm ? entry.obj.short_mm / 2 : g.closed_mm / 2),
-      );
-      setJaws(targetR);
-    } else {
-      setJaws(g.open_mm / 2);
-    }
+    setJaws(resolveGripperJawHalfGapMm(g, {
+      heldObjectId,
+      heldObjectShortMm: entry?.obj?.short_mm,
+      gripperOpen: data?.gripper_open,
+    }));
   }
   if (heldObjectId && heldById.has(String(heldObjectId))) {
     const entry = heldById.get(String(heldObjectId));
@@ -2163,6 +2150,7 @@ function applyLiveVisualPose(q, heldObjectId = null, labelText = null, carryDz =
 }
 
 function setLiveRobotState(jointsDeg, heldObjectId = null, labelText = null, carryDzMm = null) {
+  jogAnimCtrl.cancel();
   if (playing) return;
   const nextHeld = heldObjectId !== null && heldObjectId !== undefined && heldObjectId !== ""
     ? String(heldObjectId)
@@ -2197,6 +2185,7 @@ function setLiveRobotState(jointsDeg, heldObjectId = null, labelText = null, car
 }
 
 function playPlan(speedMultiplier) {
+  jogAnimCtrl.cancel();
   if (typeof speedMultiplier === "number" && speedMultiplier > 0) {
     const exactIdx = SPEEDS.indexOf(speedMultiplier);
     if (exactIdx >= 0) speedIdx = exactIdx;
@@ -2225,6 +2214,7 @@ function pausePlan() {
 }
 
 function scrubPlan(fraction0to1) {
+  jogAnimCtrl.cancel();
   if (!playbackFrames.length) rebuildPlaybackFrames();
   if (!playbackFrames.length) return;
   liveInterpActive = false;
@@ -2322,7 +2312,7 @@ function animateJogJoints(pathJoints, finalPatch = null) {
     if (finalPatch.held_object_id !== undefined) data.held_object_id = finalPatch.held_object_id;
   }
   if (!Array.isArray(pathJoints) || pathJoints.length < 2 || !model || reducedMotionQuery.matches) {
-    jogAnim = null;
+    jogAnimCtrl.cancel();
     if (finalPatch) applyScenePatch(finalPatch);
     if (typeof callbacks.onRobotPoseUpdated === "function") {
       callbacks.onRobotPoseUpdated(getCurrentPoseSnapshot());
@@ -2330,13 +2320,13 @@ function animateJogJoints(pathJoints, finalPatch = null) {
     return;
   }
   const durationMs = Math.min(460, Math.max(180, pathJoints.length * 16));
-  jogAnim = {
-    path: pathJoints.map((q) => q.slice(0, 6).map(Number)),
+  jogAnimCtrl.start({
+    path: pathJoints,
     startedMs: performance.now(),
     durationMs,
     heldId: finalPatch?.held_object_id ?? liveHeldId,
     finalPatch,
-  };
+  });
   ensureAnimLoop();
 }
 

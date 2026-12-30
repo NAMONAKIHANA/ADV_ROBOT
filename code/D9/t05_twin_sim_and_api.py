@@ -2043,10 +2043,41 @@ class TestJogAndIkReachApi(unittest.TestCase):
                     self.assertTrue(res["ok"], res)
                     self.assertTrue(res["requires_confirm"])
                     self.assertIn("plan", res)
+                    self.assertIn("target", res)
+                    self.assertEqual(res["collision"], False)
+                    self.assertEqual(res["colliding_obstacles"], [])
                     self.assertTrue(res["plan"]["ok"])
                     self.assertTrue(bool(res["plan"]["token"]))
                     end_wp = res["plan"]["safe_path"][-1]
                     self.assertAlmostEqual(end_wp["x_mm"], live_tip.x_mm + 10.0, delta=1.0)
+                    self.assertAlmostEqual(res["target"]["x_mm"], live_tip.x_mm + 10.0, delta=1.0)
+                    fake_rio.start_move.assert_not_called()
+
+                    # Blocked real-mode jog must hoist collision metadata and keep live joints/flange pose
+                    app.twin_obstacles({
+                        "action": "upsert",
+                        "obstacle": {
+                            "id": "obs_real_block",
+                            "kind": "box",
+                            "label": "실장비 차단벽",
+                            "x_mm": live_tip.x_mm + 20.0,
+                            "y_mm": live_tip.y_mm,
+                            "z_base_mm": 0.0,
+                            "width_x_mm": 80.0,
+                            "width_y_mm": 120.0,
+                            "height_mm": 220.0,
+                            "yaw_deg": 0.0,
+                            "enabled": True,
+                        },
+                    })
+                    blocked = app.twin_jog({"mode": "flange", "delta": {"axis": "x", "step": 20.0}})
+                    self.assertFalse(blocked["ok"])
+                    self.assertTrue(blocked["requires_confirm"])
+                    self.assertTrue(blocked["collision"])
+                    self.assertIn("obs_real_block", blocked["colliding_obstacles"])
+                    self.assertIsNotNone(blocked["collision_point"])
+                    self.assertEqual(len(blocked["current_joints"]), 6)
+                    self.assertEqual(len(blocked["current_flange_pose"]), 6)
                     fake_rio.start_move.assert_not_called()
             finally:
                 app.close()

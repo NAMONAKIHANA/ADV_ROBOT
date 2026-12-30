@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import * as sceneHelpers from "./app/twin/scene_helpers.js";
 import {
   canDeleteSelectedObstacleOnKey,
   clampObstacleNumericPatch,
@@ -530,4 +531,113 @@ test("canDeleteSelectedObstacleOnKey protects inputs, dialogs, and auto obstacle
   assert.equal(canDeleteSelectedObstacleOnKey({ key: "Delete", activeTag: "BODY", isContentEditable: false, hasOpenDialog: true, selectedObstacle: manual }), false);
   assert.equal(canDeleteSelectedObstacleOnKey({ key: "Delete", activeTag: "BODY", isContentEditable: false, hasOpenDialog: false, selectedObstacle: auto }), false);
   assert.equal(canDeleteSelectedObstacleOnKey({ key: "Escape", activeTag: "BODY", isContentEditable: false, hasOpenDialog: false, selectedObstacle: manual }), false);
+  assert.equal(canDeleteSelectedObstacleOnKey({ key: "Delete", activeTag: "BODY", operatorHidden: true, selectedObstacle: manual }), false);
+  assert.equal(canDeleteSelectedObstacleOnKey({ key: "Backspace", activeTag: "BODY", hasModifier: true, selectedObstacle: manual }), false);
+  assert.equal(canDeleteSelectedObstacleOnKey({ key: "Delete", activeTag: "BODY", isComposing: true, selectedObstacle: manual }), false);
+});
+
+test("resolveGoDispatch does not fall through from auto_remaining without destination to hidden macroSteps", () => {
+  const res = resolveGoDispatch({
+    loopMode: "auto_remaining",
+    autoDest: null,
+    macroSteps: [{ action: "pick_place", object_id: "obj_1" }],
+    repeatCount: 2,
+  });
+  assert.deepEqual(res, { kind: "none", label: "로봇 이동 실행", runnable: false });
+});
+
+test("computeIkOverlayMetrics and computeIkOverlayCellRect align non-divisible Y grid cells with isPointReachableInMap", () => {
+  assert.equal(typeof sceneHelpers.computeIkOverlayMetrics, "function");
+  assert.equal(typeof sceneHelpers.computeIkOverlayCellRect, "function");
+  // Default workspace Y [-480, -100] (spanY=380), step=15 -> 26 rows, row 25 covers exact 5mm [-105, -100]
+  const map = {
+    x_min: 0, x_max: 450, y_min: -480, y_max: -100, step_mm: 15, cols: 30, rows: 26,
+    reachable: Array(30 * 26).fill(1),
+  };
+  const m = sceneHelpers.computeIkOverlayMetrics(map, 16);
+  // Canvas aspect matches world aspect (450 / 380) rather than inflated (450 / 390)
+  assert.ok(Math.abs((m.width / m.height) - (450 / 380)) < 0.01);
+
+  const row25 = sceneHelpers.computeIkOverlayCellRect(0, 25, map, m);
+  const row24 = sceneHelpers.computeIkOverlayCellRect(0, 24, map, m);
+  // Row 25 starts at top (y=0) and spans exact 5/380 of canvas height
+  assert.ok(Math.abs(row25.y - 0) < 1e-6);
+  assert.ok(Math.abs(row25.h - (5 / 380) * m.height) < 1e-6);
+  // World y = -110 maps to canvas py = ((-100 - (-110)) / 380) * m.height, which must lie inside row 24, NOT row 25
+  const pyMinus110 = ((-100 - (-110)) / 380) * m.height;
+  assert.ok(pyMinus110 > row25.y + row25.h);
+  assert.ok(pyMinus110 >= row24.y && pyMinus110 <= row24.y + row24.h);
+});
+
+test("resolveGripperJawHalfGapMm closes jaws when gripperOpen is false even without a held object", () => {
+  assert.equal(typeof sceneHelpers.resolveGripperJawHalfGapMm, "function");
+  const g = { open_mm: 72, closed_mm: 14 };
+  assert.equal(sceneHelpers.resolveGripperJawHalfGapMm(g, { heldObjectId: null, gripperOpen: true }), 36);
+  assert.equal(sceneHelpers.resolveGripperJawHalfGapMm(g, { heldObjectId: null, gripperOpen: false }), 7);
+  assert.equal(sceneHelpers.resolveGripperJawHalfGapMm(g, { heldObjectId: "obj_1", heldObjectShortMm: 40, gripperOpen: false }), 20);
+  assert.equal(sceneHelpers.resolveGripperJawHalfGapMm(g, { heldObjectId: "obj_1", heldObjectShortMm: 6, gripperOpen: false }), 7);
+});
+
+test("createJogAnimController cancels in-flight jog and suppresses stale finalPatch", () => {
+  assert.equal(typeof sceneHelpers.createJogAnimController, "function");
+  const ctrl = sceneHelpers.createJogAnimController();
+  ctrl.start({
+    path: [[0, 0, 0, 0, 0, 0], [10, 0, 0, 0, 0, 0]],
+    startedMs: 1000,
+    durationMs: 200,
+    heldId: null,
+    finalPatch: { current_joints: [10, 0, 0, 0, 0, 0] },
+  });
+  assert.equal(ctrl.isActive(), true);
+  const mid = ctrl.step(1100);
+  assert.equal(mid.active, true);
+  assert.equal(mid.done, false);
+  assert.ok(mid.joints[0] > 0 && mid.joints[0] < 10);
+
+  // Cancel before completion -> next step must NOT emit done or finalPatch
+  ctrl.cancel();
+  assert.equal(ctrl.isActive(), false);
+  const afterCancel = ctrl.step(1300);
+  assert.equal(afterCancel.active, false);
+  assert.equal(afterCancel.done, false);
+  assert.equal(afterCancel.finalPatch, null);
+});
+
+test("resolveJogResponseState preserves real-mode target and hoists blocked collision plan", () => {
+  assert.equal(typeof sceneHelpers.resolveJogResponseState, "function");
+  const preview = sceneHelpers.resolveJogResponseState({
+    ok: true,
+    requires_confirm: true,
+    target: { x_mm: 210, y_mm: -240, z_mm: 140, rx_deg: 180, ry_deg: 0, rz_deg: 0 },
+    plan: { ok: true, status: "clear", token: "tok_1", safe_path: [{ x_mm: 210, y_mm: -240, z_mm: 140 }] },
+    current_joints: [1, 2, 3, 4, 5, 6],
+    current_flange_pose: [200, -240, 260, 180, 0, 0],
+  });
+  assert.equal(preview.kind, "preview");
+  assert.deepEqual(preview.activeTask, {
+    action: "direct_move",
+    target: { x_mm: 210, y_mm: -240, z_mm: 140, rx_deg: 180, ry_deg: 0, rz_deg: 0 },
+    via_points: [],
+  });
+
+  const blocked = sceneHelpers.resolveJogResponseState({
+    ok: false,
+    requires_confirm: true,
+    plan: {
+      ok: false,
+      status: "blocked",
+      collision: true,
+      colliding_obstacles: ["obs_1"],
+      collision_point: [220, -240, 140],
+      reason: "장애물 충돌",
+    },
+    current_joints: [1, 2, 3, 4, 5, 6],
+    current_flange_pose: [200, -240, 260, 180, 0, 0],
+    reason: "장애물 충돌",
+  });
+  assert.equal(blocked.kind, "error");
+  assert.equal(blocked.plan.collision, true);
+  assert.deepEqual(blocked.plan.colliding_obstacles, ["obs_1"]);
+  assert.equal(blocked.statusLabel, "충돌 차단");
+  assert.equal(blocked.shouldShowDraft, true);
 });

@@ -9,6 +9,7 @@ import {
   clampObstacleNumericPatch,
   classifyDraftPlanAlert,
   resolveGoDispatch,
+  resolveJogResponseState,
   shouldStopBeforeAutoExecute,
 } from "./scene_helpers.js";
 
@@ -541,40 +542,35 @@ export function initOperatorUI(twinScene) {
     setStatusPill("", "이동 검사 중…");
     try {
       const res = await apiCall("/api/twin/jog", payload);
-      if (!res) {
-        twinScene.showNotice("fail", "로봇 제어 응답을 받지 못했습니다.");
-        setStatusPill("fail", "응답 없음");
-        return;
+      if (res && (Array.isArray(res.current_joints) || Array.isArray(res.current_flange_pose))) {
+        syncRobotPoseFromData(res);
       }
-      if (!res.ok) {
-        const fakePlan = {
-          ok: false,
-          status: "blocked",
-          collision: Boolean(res.collision),
-          colliding_obstacles: res.colliding_obstacles || [],
-          collision_point: res.collision_point || null,
-          reason: res.reason || "이동할 수 없는 자세입니다.",
-        };
-        if (res.collision || res.collision_point) {
-          twinScene.setDraftPlan(fakePlan, { showFloatingActions: false });
+      const resolved = resolveJogResponseState(res);
+      if (resolved.kind === "error") {
+        if (resolved.shouldShowDraft) {
+          twinScene.setDraftPlan(resolved.plan, { showFloatingActions: false });
         }
-        updateCollisionCard(fakePlan);
-        twinScene.showNotice("fail", res.reason || "이동할 수 없는 자세입니다.");
-        setStatusPill("fail", res.collision ? "충돌 차단" : "도달 불가");
+        updateCollisionCard(resolved.plan);
+        twinScene.showNotice("fail", resolved.reason);
+        setStatusPill("fail", resolved.statusLabel);
         return;
       }
 
-      if (res.requires_confirm && res.plan) {
+      if (resolved.kind === "preview") {
         // real 모드: 절대 즉시 움직이지 않고 미리보기 + 안전 확인 유도
-        ui.activeTask = { action: "direct_move", via_points: [] };
-        ui.draftPlan = res.plan;
-        if (res.current_joints) ui.robotPose.current_joints = res.current_joints;
-        if (res.current_flange_pose) ui.robotPose.current_flange_pose = res.current_flange_pose;
-        renderRobotTelemetry();
-        twinScene.setDraftPlan(res.plan, { showFloatingActions: true });
-        updateCollisionCard(res.plan);
+        ui.activeTask = resolved.activeTask;
+        if (resolved.activeTask?.target) {
+          ui.directTarget = {
+            x_mm: resolved.activeTask.target.x_mm,
+            y_mm: resolved.activeTask.target.y_mm,
+            z_mm: resolved.activeTask.target.z_mm,
+          };
+        }
+        ui.draftPlan = resolved.plan;
+        twinScene.setDraftPlan(resolved.plan, { showFloatingActions: true });
+        updateCollisionCard(resolved.plan);
         twinScene.showNotice("info", "실제 장비 안전 미리보기입니다. 경로를 확인한 뒤 아래 실행 버튼을 누르세요.");
-        setStatusPill("ok", "안전 미리보기");
+        setStatusPill("ok", resolved.statusLabel);
         return;
       }
 
@@ -2228,6 +2224,9 @@ export function initOperatorUI(twinScene) {
       activeTag: active?.tagName || "",
       isContentEditable: Boolean(active?.isContentEditable),
       hasOpenDialog,
+      operatorHidden: Boolean(document.getElementById("view-operator")?.hidden),
+      hasModifier: Boolean(event.ctrlKey || event.metaKey || event.altKey),
+      isComposing: Boolean(event.isComposing),
       selectedObstacle: getSelectedObstacle(),
     })) {
       event.preventDefault();
