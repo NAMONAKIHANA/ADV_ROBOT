@@ -1506,7 +1506,7 @@ function refreshPlaybackControls() {
   const hasFrames = playbackFrames.length > 0;
   if (playBtn) {
     playBtn.disabled = !hasFrames;
-    playBtn.textContent = playing ? "⏸ 일시정지" : "▶ 재생";
+    playBtn.textContent = playing ? "일시정지" : "재생";
   }
   if (scrubInput) {
     scrubInput.disabled = !hasFrames;
