@@ -14,6 +14,7 @@ import math
 import secrets
 import sys
 import threading
+from collections import deque
 from pathlib import Path
 from types import ModuleType
 
@@ -36,6 +37,8 @@ JAW_CLEARANCE_MARGIN_MM = 2.0
 EPS = 1e-9
 
 _MOD_CACHE: dict[Path, ModuleType] = {}
+_IK_REACH_CACHE: dict[tuple, dict] = {}
+_IK_REACH_CACHE_LOCK = threading.Lock()
 
 
 def _resolve_file(root: Path, rel: str) -> Path:
@@ -2594,3 +2597,302 @@ def plan_request(
         return _aggregate_and_issue(req, step_outs, vault)
 
     return _blocked_response(f"지원하지 않는 요청 동작입니다: {action}")
+
+
+def flange_pose_from_joints(root: Path | str, joints_deg: list[float] | tuple[float, ...]) -> list[float]:
+    """관절값 6개(°)로부터 HCR-3A 플랜지 자세 [x, y, z, rx, ry, rz] (mm, °)를 계산한다."""
+    rv, _rio, _gc, _gio, _pe = _load_deps(Path(root))
+    dh = rv.load_dh()
+    flange_mat = rv.link_frames(dh, joints_deg)[6]
+    return [round(float(v), 2) + 0.0 for v in rv.matrix_pose(flange_mat)]
+
+
+def compute_ik_reach_map(
+    root: Path | str,
+    limits,
+    table_z_mm: float = 0.0,
+    step_mm: float = 15.0,
+) -> dict:
+    """작업 범위 XY 격자별 바닥 놓기 + 접근 높이(travel_z) 통합 IK 도달 가능 맵을 1회 계산·캐시한다."""
+    rv, rio, _gc, _gio, pe = _load_deps(Path(root))
+    dh = rv.load_dh()
+    to_flange, home_q_arr = pe._flange_from_tip(rv, dh, not limits.practice, limits)
+    home_q = np.asarray(home_q_arr if home_q_arr is not None else limits.home_joints_deg, dtype=float)
+
+    (x_lo, x_hi), (y_lo, y_hi), (z_lo, z_hi) = limits.workspace_mm
+    x_min, x_max = float(min(x_lo, x_hi)), float(max(x_lo, x_hi))
+    y_min, y_max = float(min(y_lo, y_hi)), float(max(y_lo, y_hi))
+    step = max(5.0, float(step_mm))
+    z_floor = min(float(z_hi), max(float(limits.z_min_mm), float(z_lo), float(table_z_mm) + 23.0))
+    raw_travel = float(limits.travel_z_mm) if limits.travel_z_mm is not None else 140.0
+    z_travel = min(float(z_hi), max(z_floor, raw_travel))
+    z_mid = 0.5 * (z_floor + z_travel)
+    rot = tuple(float(a) for a in limits.tool_rotation_deg)
+
+    cache_key = (
+        str(Path(root).resolve()),
+        round(x_min, 2), round(x_max, 2), round(y_min, 2), round(y_max, 2),
+        round(z_floor, 2), round(z_travel, 2),
+        round(float(getattr(limits, "tool_offset_mm", 0.0)), 2),
+        tuple(round(a, 3) for a in rot),
+        tuple(round(float(j), 3) for j in home_q),
+        round(step, 2),
+    )
+    with _IK_REACH_CACHE_LOCK:
+        cached = _IK_REACH_CACHE.get(cache_key)
+        if cached is not None:
+            return {**cached, "reachable": list(cached["reachable"])}
+
+    cols = max(1, int(math.ceil((x_max - x_min) / step)))
+    rows = max(1, int(math.ceil((y_max - y_min) / step)))
+    xs = [min(x_max, x_min + (c + 0.5) * step) for c in range(cols)]
+    ys = [min(y_max, y_min + (r + 0.5) * step) for r in range(rows)]
+
+    rot_mat = rv.rotation(*rot)
+    flange_rot_offset = rot_mat @ to_flange[:3, 3]
+    flange_r = rot_mat @ to_flange[:3, :3]
+
+    def solve_at(x: float, y: float, z: float, seed: np.ndarray) -> np.ndarray | None:
+        m = np.eye(4)
+        m[:3, :3] = flange_r
+        m[0, 3] = x + flange_rot_offset[0]
+        m[1, 3] = y + flange_rot_offset[1]
+        m[2, 3] = z + flange_rot_offset[2]
+        return rv.solve(dh, seed, m)
+
+    # 1) Find an interior reachable seed near workspace center, then warm-start BFS for z_travel
+    q_travel_map: dict[tuple[int, int], np.ndarray] = {}
+    dq: deque[tuple[int, int]] = deque()
+    center_c, center_r = cols // 2, rows // 2
+    candidates = sorted(
+        ((c, r) for r in range(rows) for c in range(cols)),
+        key=lambda cr: (cr[0] - center_c) ** 2 + (cr[1] - center_r) ** 2,
+    )
+    for c, r in candidates:
+        q = solve_at(xs[c], ys[r], z_travel, home_q)
+        if q is not None:
+            q_travel_map[(c, r)] = q
+            dq.append((c, r))
+            break
+
+    while dq:
+        c, r = dq.popleft()
+        seed_q = q_travel_map[(c, r)]
+        for dc, dr in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            nc, nr = c + dc, r + dr
+            if 0 <= nc < cols and 0 <= nr < rows and (nc, nr) not in q_travel_map:
+                q = solve_at(xs[nc], ys[nr], z_travel, seed_q)
+                if q is not None and float(np.max(np.abs(q - seed_q))) <= 25.0:
+                    q_travel_map[(nc, nr)] = q
+                    dq.append((nc, nr))
+
+    # 2) Fallback direct check from home_q for any disconnected islands, then check z_floor & z_mid
+    reachable = [0] * (rows * cols)
+    for r in range(rows):
+        for c in range(cols):
+            qt = q_travel_map.get((c, r))
+            if qt is None:
+                qt = solve_at(xs[c], ys[r], z_travel, home_q)
+            if qt is None:
+                continue
+            qm = solve_at(xs[c], ys[r], z_mid, qt)
+            if qm is None:
+                continue
+            qf = solve_at(xs[c], ys[r], z_floor, qm)
+            if qf is None:
+                continue
+            reachable[r * cols + c] = 1
+
+    result = {
+        "x_min": round(x_min, 2) + 0.0,
+        "x_max": round(x_max, 2) + 0.0,
+        "y_min": round(y_min, 2) + 0.0,
+        "y_max": round(y_max, 2) + 0.0,
+        "step_mm": round(step, 2) + 0.0,
+        "cols": cols,
+        "rows": rows,
+        "reachable": reachable,
+        "z_floor_mm": round(z_floor, 2) + 0.0,
+        "z_travel_mm": round(z_travel, 2) + 0.0,
+    }
+    with _IK_REACH_CACHE_LOCK:
+        _IK_REACH_CACHE[cache_key] = {**result, "reachable": list(reachable)}
+    return result
+
+
+def plan_jog(
+    mode: str,
+    target: list[float] | tuple[float, ...],
+    *,
+    root: Path | str,
+    limits,
+    gripper: dict,
+    current_pose,
+    current_joints: list[float] | tuple[float, ...],
+    objects: list[dict],
+    obstacles: list[dict],
+    table_z_mm: float = 0.0,
+    held_obj: dict | None = None,
+) -> dict:
+    """로봇 탭의 플랜지 직교 이동(flange) 또는 관절 이동(joint)을 범위·IK·전신 충돌 검사 후 반환한다."""
+    norm_mode = str(mode or "").strip().lower()
+    if norm_mode not in ("flange", "joint"):
+        return {
+            "ok": False, "mode": norm_mode, "path_joints": [], "end_joints": None,
+            "end_tip_pose": None, "end_flange_pose": None,
+            "collision": False, "colliding_obstacles": [], "collision_point": None,
+            "reason": f"지원하지 않는 조그 모드입니다: {mode}",
+        }
+    if not isinstance(target, (list, tuple)) or len(target) != 6:
+        return {
+            "ok": False, "mode": norm_mode, "path_joints": [], "end_joints": None,
+            "end_tip_pose": None, "end_flange_pose": None,
+            "collision": False, "colliding_obstacles": [], "collision_point": None,
+            "reason": "목표 좌표 또는 관절값 6개가 필요합니다.",
+        }
+    try:
+        vals = [float(v) for v in target]
+    except (TypeError, ValueError):
+        return {
+            "ok": False, "mode": norm_mode, "path_joints": [], "end_joints": None,
+            "end_tip_pose": None, "end_flange_pose": None,
+            "collision": False, "colliding_obstacles": [], "collision_point": None,
+            "reason": "목표 숫자가 올바르지 않습니다.",
+        }
+    if not all(math.isfinite(v) for v in vals):
+        return {
+            "ok": False, "mode": norm_mode, "path_joints": [], "end_joints": None,
+            "end_tip_pose": None, "end_flange_pose": None,
+            "collision": False, "colliding_obstacles": [], "collision_point": None,
+            "reason": "목표 값에 유한하지 않은 숫자가 포함되어 있습니다.",
+        }
+
+    rv, rio, _gc, _gio, pe = _load_deps(Path(root))
+    dh = rv.load_dh()
+    to_flange, _ = pe._flange_from_tip(rv, dh, not limits.practice, limits)
+    to_flange_inv = np.linalg.inv(to_flange)
+
+    active_obs = [dict(o) for o in obstacles if o.get("enabled", True)]
+    existing_ids = {o["id"] for o in active_obs}
+    held_id = str(held_obj.get("id")) if isinstance(held_obj, dict) and held_obj.get("id") else None
+    for obj in objects:
+        oid = str(obj.get("id") or "")
+        if oid == held_id or oid in existing_ids:
+            continue
+        active_obs.append(_object_to_obstacle(obj, table_z_mm))
+
+    cur_q = [float(v) for v in current_joints]
+
+    if norm_mode == "flange":
+        flange_mat = rv.pose_matrix(vals)
+        tip_xyz_rot = rv.matrix_pose(flange_mat @ to_flange_inv)
+        target_pose = rio.Pose(
+            float(tip_xyz_rot[0]), float(tip_xyz_rot[1]), float(tip_xyz_rot[2]),
+            (float(tip_xyz_rot[3]), float(tip_xyz_rot[4]), float(tip_xyz_rot[5])),
+        )
+        chk = check_linear_segment(
+            dh, to_flange, limits, current_pose, target_pose, cur_q, active_obs,
+            gripper=gripper, held_obj=held_obj,
+        )
+        if not chk["ok"]:
+            has_col = bool(chk["colliding_ids"])
+            return {
+                "ok": False, "mode": "flange", "path_joints": [], "end_joints": None,
+                "end_tip_pose": None, "end_flange_pose": None,
+                "collision": has_col,
+                "colliding_obstacles": list(chk["colliding_ids"]),
+                "collision_point": chk["collision_point"],
+                "reason": chk["reason"],
+            }
+        end_q = list(chk["end_joints"])
+        end_flange = [round(float(v), 2) + 0.0 for v in rv.matrix_pose(rv.link_frames(dh, end_q)[6])]
+        end_tip = [round(float(v), 2) + 0.0 for v in rv.matrix_pose(rv.link_frames(dh, end_q)[6] @ to_flange_inv)]
+        return {
+            "ok": True, "mode": "flange",
+            "path_joints": chk["joints_seq"],
+            "end_joints": end_q,
+            "end_tip_pose": end_tip,
+            "end_flange_pose": end_flange,
+            "collision": False, "colliding_obstacles": [], "collision_point": None,
+            "reason": "",
+        }
+
+    # norm_mode == "joint"
+    if any(abs(v) > 360.0 for v in vals):
+        return {
+            "ok": False, "mode": "joint", "path_joints": [], "end_joints": None,
+            "end_tip_pose": None, "end_flange_pose": None,
+            "collision": False, "colliding_obstacles": [], "collision_point": None,
+            "reason": "관절 각도는 -360° ~ +360° 범위여야 합니다.",
+        }
+
+    raw_path = rv.joint_path(cur_q, vals)
+    if len(raw_path) < 2:
+        raw_path = [np.asarray(cur_q, dtype=float), np.asarray(vals, dtype=float)]
+    # Cap intermediate sampling density to every <= 2 deg while always including start & end
+    step_stride = max(1, int(math.floor(2.0 / max(0.5, float(rv.WAYPOINT_DEG)))))
+    sampled = [raw_path[i] for i in range(0, len(raw_path), step_stride)]
+    if not np.allclose(sampled[-1], raw_path[-1]):
+        sampled.append(raw_path[-1])
+
+    gripper_len, gripper_r, held_r, grip_d, protrude = _gripper_volumes(gripper, limits, held_obj)
+    jaw_len, _, body_r = _open_gripper_tiers(gripper, limits) if held_r <= 0.0 else (0.0, 0.0, None)
+    speed_chk = float(limits.speed_max_mm_s)
+
+    for idx_q, q_vec in enumerate(sampled):
+        frames = rv.link_frames(dh, q_vec)
+        tip_mat = frames[6] @ to_flange_inv
+        tip_xyz_rot = rv.matrix_pose(tip_mat)
+        tip_pose = rio.Pose(
+            float(tip_xyz_rot[0]), float(tip_xyz_rot[1]), float(tip_xyz_rot[2]),
+            (float(tip_xyz_rot[3]), float(tip_xyz_rot[4]), float(tip_xyz_rot[5])),
+        )
+        if tip_pose.z_mm < float(limits.z_min_mm) - EPS:
+            return {
+                "ok": False, "mode": "joint", "path_joints": [], "end_joints": None,
+                "end_tip_pose": None, "end_flange_pose": None,
+                "collision": False, "colliding_obstacles": [],
+                "collision_point": [round(tip_pose.x_mm, 2), round(tip_pose.y_mm, 2), round(tip_pose.z_mm, 2)],
+                "reason": f"끝단 높이(Z {tip_pose.z_mm:.1f} mm)가 최저 안전 높이({limits.z_min_mm:.1f} mm)보다 낮습니다.",
+            }
+        if idx_q == len(sampled) - 1:
+            bound_err = _check_pose_bounds(rio, limits, tip_pose, speed_chk)
+            if bound_err:
+                return {
+                    "ok": False, "mode": "joint", "path_joints": [], "end_joints": None,
+                    "end_tip_pose": None, "end_flange_pose": None,
+                    "collision": False, "colliding_obstacles": [],
+                    "collision_point": [round(tip_pose.x_mm, 2), round(tip_pose.y_mm, 2), round(tip_pose.z_mm, 2)],
+                    "reason": f"목표 자세가 작업 범위를 벗어납니다: {bound_err}",
+                }
+        hit_ids, hit_pt = _check_sample_collisions(
+            rv, dh, to_flange_inv, q_vec, active_obs,
+            gripper_len=gripper_len, gripper_r=gripper_r, held_r=held_r,
+            grip_d=grip_d, protrude=protrude, is_vertical=False,
+            landing_obs_id=None, landing_z_mm=None,
+            margin_mm=SAFETY_MARGIN_MM, jaw_len=jaw_len, body_r=body_r,
+        )
+        if hit_ids:
+            return {
+                "ok": False, "mode": "joint", "path_joints": [], "end_joints": None,
+                "end_tip_pose": None, "end_flange_pose": None,
+                "collision": True,
+                "colliding_obstacles": hit_ids,
+                "collision_point": hit_pt,
+                "reason": f"장애물 충돌 감지: {_obs_labels(hit_ids, active_obs)}",
+            }
+
+    joints_seq = [[round(float(j), 3) + 0.0 for j in q] for q in sampled]
+    end_q = joints_seq[-1]
+    end_frames = rv.link_frames(dh, end_q)
+    end_flange = [round(float(v), 2) + 0.0 for v in rv.matrix_pose(end_frames[6])]
+    end_tip = [round(float(v), 2) + 0.0 for v in rv.matrix_pose(end_frames[6] @ to_flange_inv)]
+    return {
+        "ok": True, "mode": "joint",
+        "path_joints": joints_seq,
+        "end_joints": end_q,
+        "end_tip_pose": end_tip,
+        "end_flange_pose": end_flange,
+        "collision": False, "colliding_obstacles": [], "collision_point": None,
+        "reason": "",
+    }

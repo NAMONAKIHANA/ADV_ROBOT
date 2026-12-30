@@ -1034,5 +1034,169 @@ class TestTwinPlanner(unittest.TestCase):
         self.assertIn("side_intruder", res_blocked["reason"])
 
 
+class TestReachMapAndJog(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        (
+            cls.robot_io,
+            cls.robot_view,
+            cls.limits,
+            cls.dh,
+            cls.to_flange,
+            cls.home_joints,
+            cls.home_pose,
+            cls.gripper,
+        ) = _load_env()
+
+    def test_flange_pose_from_joints_matches_fk(self) -> None:
+        import twin_planner as tp
+
+        got = tp.flange_pose_from_joints(CODE_ROOT, self.home_joints.tolist())
+        self.assertEqual(len(got), 6)
+        expected = self.robot_view.matrix_pose(self.robot_view.link_frames(self.dh, self.home_joints)[6])
+        for a, b in zip(got, expected):
+            self.assertAlmostEqual(a, b, delta=0.05)
+
+    def test_compute_ik_reach_map_shape_and_cache(self) -> None:
+        import time
+        import twin_planner as tp
+
+        rmap = tp.compute_ik_reach_map(CODE_ROOT, self.limits, table_z_mm=0.0, step_mm=15.0)
+        for key in (
+            "x_min", "x_max", "y_min", "y_max", "step_mm",
+            "cols", "rows", "reachable", "z_floor_mm", "z_travel_mm",
+        ):
+            self.assertIn(key, rmap)
+        cols, rows = rmap["cols"], rmap["rows"]
+        grid = rmap["reachable"]
+        self.assertEqual(len(grid), cols * rows)
+        self.assertTrue(set(grid).issubset({0, 1}))
+        self.assertGreater(sum(grid), cols * rows * 0.7)
+        self.assertLess(sum(grid), cols * rows)
+
+        def cell_at(x_mm: float, y_mm: float) -> int:
+            c = max(0, min(cols - 1, int((x_mm - rmap["x_min"]) / rmap["step_mm"])))
+            r = max(0, min(rows - 1, int((y_mm - rmap["y_min"]) / rmap["step_mm"])))
+            return grid[r * cols + c]
+
+        # Base-adjacent dead zone and far outer corner must be unreachable (0)
+        self.assertEqual(cell_at(10.0, -105.0), 0)
+        self.assertEqual(cell_at(440.0, -470.0), 0)
+        # Workspace center must be reachable (1)
+        self.assertEqual(cell_at(200.0, -260.0), 1)
+
+        # Cached call must be near-instant
+        t0 = time.perf_counter()
+        rmap2 = tp.compute_ik_reach_map(CODE_ROOT, self.limits, table_z_mm=0.0, step_mm=15.0)
+        dt = time.perf_counter() - t0
+        self.assertEqual(rmap2, rmap)
+        self.assertLess(dt, 0.05)
+
+    def test_plan_jog_flange_valid_and_collision_rejected(self) -> None:
+        import twin_planner as tp
+
+        start_pose = self.robot_io.Pose(180.0, -260.0, 140.0, self.limits.tool_rotation_deg)
+        start_q = _solve_pose(self.robot_view, self.dh, self.to_flange, self.home_joints, start_pose)
+        start_flange = tp.flange_pose_from_joints(CODE_ROOT, start_q)
+        target_flange = list(start_flange)
+        target_flange[0] += 25.0
+
+        ok_res = tp.plan_jog(
+            "flange",
+            target_flange,
+            root=CODE_ROOT,
+            limits=self.limits,
+            gripper=self.gripper,
+            current_pose=start_pose,
+            current_joints=start_q,
+            objects=[],
+            obstacles=[],
+            table_z_mm=0.0,
+        )
+        self.assertTrue(ok_res["ok"], ok_res)
+        self.assertFalse(ok_res["collision"])
+        self.assertGreaterEqual(len(ok_res["path_joints"]), 2)
+        self.assertAlmostEqual(ok_res["end_flange_pose"][0], target_flange[0], delta=0.5)
+
+        blocker = _make_obs("obs_block", 200.0, -260.0, 40.0, 40.0, 260.0)
+        bad_res = tp.plan_jog(
+            "flange",
+            target_flange,
+            root=CODE_ROOT,
+            limits=self.limits,
+            gripper=self.gripper,
+            current_pose=start_pose,
+            current_joints=start_q,
+            objects=[],
+            obstacles=[blocker],
+            table_z_mm=0.0,
+        )
+        self.assertFalse(bad_res["ok"])
+        self.assertTrue(bad_res["collision"])
+        self.assertIn("obs_block", bad_res["colliding_obstacles"])
+
+    def test_plan_jog_joint_valid_and_zmin_or_obstacle_rejected(self) -> None:
+        import twin_planner as tp
+
+        start_pose = self.robot_io.Pose(200.0, -260.0, 140.0, self.limits.tool_rotation_deg)
+        start_q = _solve_pose(self.robot_view, self.dh, self.to_flange, self.home_joints, start_pose)
+
+        # Small valid J1 jog
+        q_ok = list(start_q)
+        q_ok[0] += 3.0
+        ok_res = tp.plan_jog(
+            "joint",
+            q_ok,
+            root=CODE_ROOT,
+            limits=self.limits,
+            gripper=self.gripper,
+            current_pose=start_pose,
+            current_joints=start_q,
+            objects=[],
+            obstacles=[],
+            table_z_mm=0.0,
+        )
+        self.assertTrue(ok_res["ok"], ok_res)
+        self.assertGreaterEqual(len(ok_res["path_joints"]), 2)
+        self.assertAlmostEqual(ok_res["end_joints"][0], q_ok[0], delta=0.05)
+
+        # Dip below table z_min_mm via large J2/J3 shift -> rejected
+        low_pose = self.robot_io.Pose(200.0, -260.0, -5.0, self.limits.tool_rotation_deg)
+        q_low = _solve_pose(self.robot_view, self.dh, self.to_flange, start_q, low_pose)
+        low_res = tp.plan_jog(
+            "joint",
+            q_low,
+            root=CODE_ROOT,
+            limits=self.limits,
+            gripper=self.gripper,
+            current_pose=start_pose,
+            current_joints=start_q,
+            objects=[],
+            obstacles=[],
+            table_z_mm=0.0,
+        )
+        self.assertFalse(low_res["ok"])
+        self.assertTrue(bool(low_res["reason"]))
+
+        # Joint jog colliding with obstacle right at endpoint -> rejected
+        end_tip = ok_res["end_tip_pose"]
+        blocker = _make_obs("obs_joint_hit", end_tip[0], end_tip[1], 60.0, 60.0, 260.0)
+        hit_res = tp.plan_jog(
+            "joint",
+            q_ok,
+            root=CODE_ROOT,
+            limits=self.limits,
+            gripper=self.gripper,
+            current_pose=start_pose,
+            current_joints=start_q,
+            objects=[],
+            obstacles=[blocker],
+            table_z_mm=0.0,
+        )
+        self.assertFalse(hit_res["ok"])
+        self.assertTrue(hit_res["collision"])
+        self.assertIn("obs_joint_hit", hit_res["colliding_obstacles"])
+
+
 if __name__ == "__main__":
     unittest.main()
