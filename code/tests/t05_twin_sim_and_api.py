@@ -125,8 +125,8 @@ class TestSimWorld(unittest.TestCase):
             sim_fallback = SimWorld(Path(tmp), limits)
             cam_fb = sim_fallback.snapshot()["camera"]
             self.assertFalse(cam_fb["on_wrist"])
-            self.assertAlmostEqual(cam_fb["position"][0], 225.0, places=1)
-            self.assertAlmostEqual(cam_fb["position"][1], -240.0, places=1)
+            self.assertAlmostEqual(cam_fb["position"][0], (x_lo + x_hi) / 2, places=1)
+            self.assertAlmostEqual(cam_fb["position"][1], (y_lo + y_hi) / 2, places=1)
             self.assertAlmostEqual(cam_fb["position"][2], 620.0, places=1)
 
     def test_pick_and_stack_on_obstacle_top(self) -> None:
@@ -1731,7 +1731,7 @@ class TestTwinApiAndRunner(unittest.TestCase):
                             "z_base_mm": 0.0,
                             "width_x_mm": 40.0,
                             "width_y_mm": 120.0,
-                            "height_mm": 220.0,
+                            "height_mm": 180.0,
                             "enabled": True,
                         },
                     })

@@ -1111,6 +1111,90 @@ class TestReachMapAndJog(unittest.TestCase):
         self.assertEqual(rmap2, rmap)
         self.assertLess(dt, 0.05)
 
+    def test_path_is_blocked_before_gripper_touches_robot_body(self) -> None:
+        import twin_planner as tp
+
+        rot = self.limits.tool_rotation_deg
+        far = self.robot_io.Pose(0.0, -260.0, 140.0, rot)
+        near = self.robot_io.Pose(0.0, -180.0, 140.0, rot)
+        far_q = _solve_pose(self.robot_view, self.dh, self.to_flange, self.home_joints, far)
+        near_q = _solve_pose(self.robot_view, self.dh, self.to_flange, far_q, near)
+        inward = tp.check_linear_segment(self.dh, self.to_flange, self.limits, far, near, far_q, [], gripper={})
+        self.assertFalse(inward["ok"])
+        self.assertIn("로봇 몸", inward["reason"])
+        outward = tp.check_linear_segment(self.dh, self.to_flange, self.limits, near, far, near_q, [], gripper={})
+        self.assertTrue(outward["ok"], outward["reason"])
+
+    def _plan_from_home(self, request, objects=(), obstacles=()):
+        import twin_planner as tp
+
+        return tp.plan_request(
+            request, root=CODE_ROOT, limits=self.limits, gripper=self.gripper,
+            current_pose=self.home_pose, current_joints=list(self.home_joints),
+            objects=list(objects), obstacles=list(obstacles), table_z_mm=0.0, vault=tp.PlanVault(),
+        )
+
+    def _tilt_deg(self, joints) -> float:
+        down = -float(self.robot_view.link_frames(self.dh, np.asarray(joints, dtype=float))[6][2, 2])
+        return math.degrees(math.acos(max(-1.0, min(1.0, down))))
+
+    def test_wrist_leans_only_when_vertical_move_is_blocked(self) -> None:
+        near = self._plan_from_home({"action": "direct_move", "target": {"x_mm": 230.0, "y_mm": -260.0, "z_mm": 140.0}})
+        self.assertNotEqual(near["status"], "blocked", near.get("reason"))
+        self.assertLess(self._tilt_deg(near["path_joints"][-1]), 1.0)
+
+        target = {"x_mm": 440.0, "y_mm": -287.0, "z_mm": 250.0}
+        far = self._plan_from_home({"action": "direct_move", "target": target})
+        self.assertNotEqual(far["status"], "blocked", far.get("reason"))
+        self.assertGreater(self._tilt_deg(far["path_joints"][-1]), 10.0)
+        self.assertLessEqual(self._tilt_deg(far["path_joints"][-1]), 46.0)
+        for axis in ("x_mm", "y_mm", "z_mm"):
+            self.assertAlmostEqual(far["safe_path"][-1][axis], target[axis], delta=0.1)
+
+        for action in ("open", "close"):
+            upright = self._plan_from_home({"action": "direct_move", "target": target, "gripper_action": action})
+            self.assertEqual(upright["status"], "blocked")
+
+    def test_pick_and_place_stay_vertical_at_gripper_actions(self) -> None:
+        obj = _make_cylinder("obj_1", 100.0, -430.0)
+        plan = self._plan_from_home(
+            {"action": "pick_place", "object_id": "obj_1", "place": {"x_mm": 350.0, "y_mm": -210.0, "z_surface_mm": 0.0}},
+            objects=[obj],
+        )
+        self.assertNotEqual(plan["status"], "blocked", plan.get("reason"))
+        grips = [wp for wp in plan["safe_path"] if wp["gripper_action"] in ("open", "close")]
+        self.assertGreaterEqual(len(grips), 2)
+        for wp in grips:
+            mat = self.robot_view.pose_matrix((0.0, 0.0, 0.0, wp["rx_deg"], wp["ry_deg"], wp["rz_deg"]))
+            self.assertLess(float(mat[2, 2]), -0.9999)
+
+    def test_wrist_leans_to_pass_tall_obstacle(self) -> None:
+        wall = _make_obs("wall", 200.0, -330.0, 60.0, 60.0, 230.0)
+        plan = self._plan_from_home(
+            {"action": "direct_move", "target": {"x_mm": 350.0, "y_mm": -250.0, "z_mm": 150.0}}, obstacles=[wall],
+        )
+        self.assertEqual(plan["status"], "detour_proposed", plan.get("reason"))
+        self.assertGreater(max(self._tilt_deg(q) for q in plan["path_joints"]), 10.0)
+        self.assertLess(self._tilt_deg(plan["path_joints"][-1]), 1.0)
+        joints = np.asarray(plan["path_joints"], dtype=float)
+        self.assertGreater(float(np.ptp(joints[:, 4])), 5.0)
+
+    def test_leaned_wrist_camera_is_checked_against_obstacles(self) -> None:
+        import twin_planner as tp
+
+        rv, rio = self.robot_view, self.robot_io
+        pose = rio.Pose(300.0, -300.0, 200.0, self.limits.tool_rotation_deg)
+        leaned = tp._lean_pose(rv, rio, pose, 45.0)
+        flange = rv.pose_matrix(rv.pose6(leaned)) @ self.to_flange
+        camera = flange[:3, 3] - flange[:3, 2] * 125.0
+        side = np.cross(flange[:3, 2], (0.0, 0.0, 1.0))
+        spot = camera + side / np.linalg.norm(side) * 140.0
+        block = _make_obs("cam", spot[0], spot[1], 20.0, 20.0, 20.0, z_base_mm=spot[2] - 10.0)
+        q = _solve_pose(rv, self.dh, self.to_flange, self.home_joints, leaned)
+        kwargs = dict(gripper_len=172.0, gripper_r=20.0, held_r=0.0, grip_d=0.0, protrude=0.0, is_vertical=False, landing_obs_id=None, landing_z_mm=None, margin_mm=15.0)
+        hits, _ = tp._check_sample_collisions(rv, self.dh, np.linalg.inv(self.to_flange), q, [block], **kwargs)
+        self.assertEqual(hits, ["cam"])
+
     def test_plan_jog_flange_valid_and_collision_rejected(self) -> None:
         import twin_planner as tp
 

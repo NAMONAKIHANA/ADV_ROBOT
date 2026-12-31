@@ -3,7 +3,6 @@
 // - 호버 시각 효과(물체 zBase 강조, 바닥/장애물 위 놓기 레티클, 격자 스냅 링)
 // - 바닥 드래그 장애물 생성(add_box / add_cylinder) + 클릭 시 기본 80×80×60 mm
 // - 수동 장애물 전용 수직 Z 화살표 기즈모 + 수직 점선 + 높이 태그
-// - 경유점/직접 이동 목표점 전용 카메라 정면 4방향 화살표 기즈모 + 시점 평면 3D 드래그
 // - 선택된 수동 장애물의 XY 이동 / 모서리 크기 조절 핸들
 // - 실시간 커서·드래그 좌표 콜백(onCursorCoords) 및 3D → 2D 플로팅 버튼 앵커 투영(projectToOverlay)
 import * as THREE from "three";
@@ -13,6 +12,7 @@ import {
   resolveActiveZTargetInfo,
   snapAndClampPoint3D,
   snapValueToGrid,
+  verticalDragDeltaMm,
 } from "./scene_helpers.js";
 
 export { snapValueToGrid };
@@ -227,17 +227,21 @@ function clampObstacleToWorkspace(obs, workspaceBox) {
     wx = Math.min(wx, maxD);
     wy = wx;
   }
+  if (obs.model) {
+    wx = Number(obs.width_x_mm);
+    wy = Number(obs.width_y_mm);
+  }
   const { hx, hy } = obstacleHalfExtentsXY(wx, wy, obs.yaw_deg || 0, kind);
   const res = clampXYToWorkspace(Number(obs.x_mm), Number(obs.y_mm), workspaceBox, hx, hy);
-  const h = Math.round(clamp(Number(obs.height_mm ?? DEFAULT_OBS_H), OBS_HEIGHT_MIN, OBS_HEIGHT_MAX));
+  const h = obs.model ? Number(obs.height_mm) : Math.round(clamp(Number(obs.height_mm ?? DEFAULT_OBS_H), OBS_HEIGHT_MIN, OBS_HEIGHT_MAX));
   return {
     obs: {
       ...obs,
       kind,
       x_mm: round1(res.x),
       y_mm: round1(res.y),
-      width_x_mm: round1(wx),
-      width_y_mm: round1(wy),
+      width_x_mm: obs.model ? wx : round1(wx),
+      width_y_mm: obs.model ? wy : round1(wy),
       height_mm: h,
     },
     clampInfo: res,
@@ -289,7 +293,6 @@ export function createGizmoController({
   const pointerNdc = new THREE.Vector2();
   const tablePlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
   const verticalPlane = new THREE.Plane();
-  const viewPlane = new THREE.Plane();
   const hitVec = new THREE.Vector3();
   const normalMat = new THREE.Matrix3();
   const worldNormal = new THREE.Vector3();
@@ -427,7 +430,6 @@ export function createGizmoController({
   zArrowGroup.add(zShaft, zCone, zBaseRing, zHitMesh, zDropLine, zFloorDot, zTag);
   root.add(zArrowGroup);
 
-  // ---- 카메라 정면 4방향 이동 화살표 기즈모 (경유점 / 직접 이동 목표 전용) ----
   const move4Group = new THREE.Group();
   move4Group.visible = false;
   const move4Arrows = new THREE.Group();
@@ -439,24 +441,17 @@ export function createGizmoController({
   });
   const move4ShaftGeo = new THREE.CylinderGeometry(2.4, 2.4, 22, 12);
   const move4ConeGeo = new THREE.ConeGeometry(6.8, 14, 16);
-  [
-    { rotZ: -Math.PI / 2, sx: 22, sy: 0, cx: 39, cy: 0 }, // +X
-    { rotZ: Math.PI / 2, sx: -22, sy: 0, cx: -39, cy: 0 }, // -X
-    { rotZ: 0, sx: 0, sy: 22, cx: 0, cy: 39 },             // +Y
-    { rotZ: Math.PI, sx: 0, sy: -22, cx: 0, cy: -39 },     // -Y
-  ].forEach(({ rotZ, sx, sy, cx, cy }) => {
+  [1, -1].forEach((dir) => {
     const shaft = new THREE.Mesh(move4ShaftGeo, move4Mat);
-    shaft.rotation.z = rotZ;
-    shaft.position.set(sx, sy, 0);
+    shaft.rotation.x = (dir * Math.PI) / 2;
+    shaft.position.set(0, 0, dir * 22);
     shaft.renderOrder = 24;
     const cone = new THREE.Mesh(move4ConeGeo, move4Mat);
-    cone.rotation.z = rotZ;
-    cone.position.set(cx, cy, 0);
+    cone.rotation.x = (dir * Math.PI) / 2;
+    cone.position.set(0, 0, dir * 39);
     cone.renderOrder = 24;
     move4Arrows.add(shaft, cone);
   });
-  const move4CenterRing = buildRingLine(10.5, GIZMO_COLORS.via, 28, 0);
-  move4CenterRing.renderOrder = 24;
   const move4HitMat = new THREE.MeshBasicMaterial({
     transparent: true,
     opacity: 0,
@@ -465,12 +460,10 @@ export function createGizmoController({
   });
   const move4HitCenter = new THREE.Mesh(new THREE.SphereGeometry(20, 12, 8), move4HitMat);
   move4HitCenter.userData.gizmoHandle = "move4";
-  const move4HitH = new THREE.Mesh(new THREE.BoxGeometry(96, 20, 14), move4HitMat);
-  move4HitH.userData.gizmoHandle = "move4";
-  const move4HitV = new THREE.Mesh(new THREE.BoxGeometry(20, 96, 14), move4HitMat);
+  const move4HitV = new THREE.Mesh(new THREE.BoxGeometry(20, 20, 96), move4HitMat);
   move4HitV.userData.gizmoHandle = "move4";
-  const move4HitMeshes = [move4HitCenter, move4HitH, move4HitV];
-  move4Arrows.add(move4CenterRing, ...move4HitMeshes);
+  const move4HitMeshes = [move4HitCenter, move4HitV];
+  move4Arrows.add(...move4HitMeshes);
 
   const move4DropGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -10)]);
   const move4DropLine = new THREE.Line(
@@ -639,15 +632,6 @@ export function createGizmoController({
     return out ? out.clone() : null;
   }
 
-  function intersectViewPlaneThrough(anchor) {
-    camera.getWorldDirection(viewNormal);
-    if (viewNormal.lengthSq() < 1e-6) viewNormal.set(0, 0, -1);
-    viewNormal.normalize();
-    viewPlane.setFromNormalAndCoplanarPoint(viewNormal, anchor);
-    const out = raycaster.ray.intersectPlane(viewPlane, hitVec);
-    return out ? out.clone() : null;
-  }
-
   function detectObstacleTop(obstacleMeshes) {
     if (!Array.isArray(obstacleMeshes) || !obstacleMeshes.length) return null;
     const hits = raycaster.intersectObjects(obstacleMeshes, false);
@@ -741,6 +725,7 @@ export function createGizmoController({
   }
 
   function showZArrowAt(x, y, zTip, zBase, labelText, hovered = false) {
+    if (activeDrag?.obs?.model) return;
     zArrowGroup.visible = true;
     zArrowGroup.position.set(x, y, zTip);
     zShaftMat.color.set(hovered ? GIZMO_COLORS.zArrowHover : GIZMO_COLORS.zArrow);
@@ -788,6 +773,7 @@ export function createGizmoController({
       : [[-wx * 0.5, -wy * 0.5], [wx * 0.5, -wy * 0.5], [wx * 0.5, wy * 0.5], [-wx * 0.5, wy * 0.5]];
     cornerHandles.forEach(({ holder }, idx) => {
       holder.position.set(pts[idx][0], pts[idx][1], topZ);
+      holder.visible = !obs.model;
     });
   }
 
@@ -822,7 +808,6 @@ export function createGizmoController({
 
   function updateCameraFacing() {
     if (!move4Group.visible) return;
-    move4Arrows.quaternion.copy(camera.quaternion);
     const dist = camera.position.distanceTo(move4Group.position);
     const s = clamp(dist / 850, 0.65, 1.85);
     move4Arrows.scale.setScalar(s);
@@ -842,7 +827,6 @@ export function createGizmoController({
     move4Group.visible = true;
     move4Group.position.set(target.x, target.y, target.z);
     move4Mat.color.set(hovered ? activeColor : baseColor);
-    move4CenterRing.material.color.set(hovered ? activeColor : baseColor);
     move4DropLine.material.color.set(baseColor);
     move4FloorDot.material.color.set(baseColor);
 
@@ -1033,7 +1017,7 @@ export function createGizmoController({
         if (vp) {
           move4Target = { type: "via", viaIndex: vHit.idx, pos: vp, x: Number(vp.x_mm), y: Number(vp.y_mm), z: Number(vp.z_mm) };
           showMove4At(move4Target, tableZ, true);
-          domElement.style.cursor = "move";
+          domElement.style.cursor = "ns-resize";
           emitCursorCoords("via", vp.x_mm, vp.y_mm, vp.z_mm, false, ev);
           hoverDirty = true;
           reqRender();
@@ -1047,7 +1031,7 @@ export function createGizmoController({
         const dt = c.directTarget;
         move4Target = { type: "direct", pos: dt, x: Number(dt.x_mm), y: Number(dt.y_mm), z: Number(dt.z_mm) };
         showMove4At(move4Target, tableZ, true);
-        domElement.style.cursor = "move";
+        domElement.style.cursor = "ns-resize";
         emitCursorCoords("direct", dt.x_mm, dt.y_mm, dt.z_mm, false, ev);
         hoverDirty = true;
         reqRender();
@@ -1059,7 +1043,7 @@ export function createGizmoController({
       if (mHits.length) {
         move4Target = defaultMove4;
         showMove4At(move4Target, tableZ, true);
-        domElement.style.cursor = "move";
+        domElement.style.cursor = "ns-resize";
         emitCursorCoords(
           move4Target.type === "direct" ? "direct" : "via",
           move4Target.x,
@@ -1079,7 +1063,7 @@ export function createGizmoController({
     if (zArrowGroup.visible) obsHandles.push(zHitMesh);
     if (obsHandlesGroup.visible) {
       obsHandles.push(obsMoveHit);
-      cornerHandles.forEach(({ hit }) => obsHandles.push(hit));
+      cornerHandles.forEach(({ holder, hit }) => holder.visible && obsHandles.push(hit));
     }
     if (obsHandles.length) {
       const hHits = raycaster.intersectObjects(obsHandles, false);
@@ -1350,14 +1334,16 @@ export function createGizmoController({
     }
 
     if (activeDrag.type === "move4") {
-      viewPlane.setFromNormalAndCoplanarPoint(activeDrag.viewNormal, activeDrag.anchor);
-      const hit = raycaster.ray.intersectPlane(viewPlane, hitVec);
-      if (!hit) return;
-      const rawX = hit.x + activeDrag.grabOffset.x;
-      const rawY = hit.y + activeDrag.grabOffset.y;
-      const rawZ = hit.z + activeDrag.grabOffset.z;
-      const res = snapClampWithContext(rawX, rawY, rawZ, ws, c);
-      const pos = { x_mm: res.x, y_mm: res.y, z_mm: res.z };
+      const { anchor, origPos } = activeDrag;
+      if (!activeDrag.hasDragged) {
+        if (Math.hypot(ev.clientX - activeDrag.startClientX, ev.clientY - activeDrag.startClientY) <= DRAG_START_PX) return;
+        activeDrag.hasDragged = true;
+      }
+      const rawZ = anchor.z + verticalDragDeltaMm(ev.clientY - activeDrag.startClientY, activeDrag.mmPerPx, activeDrag.horizontalView);
+      const res = snapClampWithContext(origPos.x_mm, origPos.y_mm, rawZ, ws, c);
+      const pos = { ...origPos, z_mm: res.z };
+      res.x = pos.x_mm;
+      res.y = pos.y_mm;
       activeDrag.currentPos = pos;
       activeDrag.lastSnapped = Boolean(res.snapped);
       showMove4At({ ...activeDrag.target, x: pos.x_mm, y: pos.y_mm, z: pos.z_mm }, tableZ, true);
@@ -1597,8 +1583,9 @@ export function createGizmoController({
 
   function startMove4Drag(target, ev, c) {
     const anchor = new THREE.Vector3(target.x, target.y, target.z);
-    const vHit = intersectViewPlaneThrough(anchor);
-    const grabOffset = vHit ? anchor.clone().sub(vHit) : new THREE.Vector3();
+    camera.getWorldDirection(viewNormal);
+    const depth = Math.max(1, anchor.clone().sub(camera.position).dot(viewNormal));
+    const mmPerPx = (2 * depth * Math.tan((camera.fov * Math.PI) / 360)) / getViewportH();
     const origPos = { x_mm: target.x, y_mm: target.y, z_mm: target.z };
     move4Target = target;
     showMove4At(target, Number.isFinite(c?.tableZ) ? c.tableZ : 0, true);
@@ -1607,8 +1594,11 @@ export function createGizmoController({
       type: "move4",
       target: { ...target },
       anchor,
-      viewNormal: viewNormal.clone(),
-      grabOffset,
+      mmPerPx,
+      horizontalView: Math.hypot(viewNormal.x, viewNormal.y),
+      hasDragged: false,
+      startClientX: ev.clientX,
+      startClientY: ev.clientY,
       origPos,
       currentPos: { ...origPos },
       lastSnapped: false,
@@ -1670,7 +1660,6 @@ export function createGizmoController({
       }
     }
 
-    // 3) 활성 4방향 화살표 핸들 드래그 (시점 평면 3D 드래그)
     if (move4Group.visible && move4Target && (mode === "via_point" || mode === "direct_move" || mode === "edit")) {
       const mHits = raycaster.intersectObjects(move4HitMeshes, false);
       if (mHits.length) {
@@ -1684,7 +1673,7 @@ export function createGizmoController({
     if (zArrowGroup.visible) obsHandles.push(zHitMesh);
     if (obsHandlesGroup.visible) {
       obsHandles.push(obsMoveHit);
-      cornerHandles.forEach(({ hit }) => obsHandles.push(hit));
+      cornerHandles.forEach(({ holder, hit }) => holder.visible && obsHandles.push(hit));
     }
     if (obsHandles.length) {
       const hHits = raycaster.intersectObjects(obsHandles, false);
@@ -1727,7 +1716,7 @@ export function createGizmoController({
             return;
           }
         }
-        if (kind === "obs_resize" && selObs && selObs.source === "manual") {
+        if (kind === "obs_resize" && selObs && selObs.source === "manual" && !selObs.model) {
           if (c.isRunning) return;
           const ci = Number(hitObj.userData.cornerIndex || 0);
           const wx = Number(selObs.width_x_mm || DEFAULT_OBS_WX);
@@ -1771,7 +1760,7 @@ export function createGizmoController({
         if (fHit) {
           ev.stopImmediatePropagation();
           showObstacleHandles(obs);
-          showZArrowAt(obs.x_mm, obs.y_mm, planeZ + Number(obs.height_mm || DEFAULT_OBS_H), tableZ, `높이 ${Math.round(Number(obs.height_mm || DEFAULT_OBS_H))} mm`, false);
+          if (!obs.model) showZArrowAt(obs.x_mm, obs.y_mm, planeZ + Number(obs.height_mm || DEFAULT_OBS_H), tableZ, `높이 ${Math.round(Number(obs.height_mm || DEFAULT_OBS_H))} mm`, false);
           startDrag({
             type: "obs_move",
             obs: { ...obs },

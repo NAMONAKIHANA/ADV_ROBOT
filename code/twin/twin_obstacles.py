@@ -13,6 +13,7 @@ import importlib.util
 import inspect
 import json
 import math
+import re
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -148,8 +149,11 @@ def normalize_obstacle(raw: dict, default_source: str = "manual") -> dict:
     height_mm = round(max(HEIGHT_RANGE_MM[0], min(HEIGHT_RANGE_MM[1], raw_h)), 2) + 0.0
     yaw_deg = round(_finite_float(raw.get("yaw_deg"), 0.0, "yaw_deg"), 2) + 0.0
     enabled = bool(raw.get("enabled", True))
+    model = raw.get("model")
+    extra = {"model": model} if kind == "box" and isinstance(model, str) and re.fullmatch(r"[0-9a-f]{16}", model) else {}
 
     return {
+        **extra,
         "id": obs_id,
         "source": source,
         "kind": kind,

@@ -6,7 +6,9 @@
 
 import {
   canDeleteSelectedObstacleOnKey,
+  canDeleteViaPointOnKey,
   clampObstacleNumericPatch,
+  findFreeFloorSpot,
   classifyDraftPlanAlert,
   resolveGoDispatch,
   resolveJogResponseState,
@@ -28,6 +30,7 @@ const COORD_KIND_LABELS = {
   direct: "이동 목표",
 };
 
+const STEP_MAX_BYTES = 30 * 1024 * 1024;
 const VALID_TOOLS = ["pick_place", "direct_move", "via_point", "add_box", "add_cylinder", "edit"];
 const VALID_SIDEBAR_TABS = ["robot", "obstacles", "task"];
 
@@ -35,7 +38,7 @@ const CONFIRM_APPROVE_TITLE = "경로 실행 확인";
 const CONFIRM_APPROVE_BODY = "이 경로를 확정하고 로봇 이동을 진행하시겠습니까?";
 const CONFIRM_CANCEL_TITLE = "작업 취소";
 const CONFIRM_CANCEL_BODY = "현재 경로를 취소하고 작업을 정지하시겠습니까?";
-const VIA_EDIT_HINT = "경유점의 4방향 화살표를 드래그해 경로를 수정하세요.";
+const VIA_EDIT_HINT = "경유점의 세로 화살표를 끌면 높이(Z)만 바뀝니다. 위치를 바꾸려면 지우고 다시 찍으세요.";
 
 function $(selector, root = document) {
   return root ? root.querySelector(selector) : null;
@@ -218,6 +221,7 @@ export function initOperatorUI(twinScene) {
     toolBtns: Array.from(document.querySelectorAll("[data-twin-tool]")),
     scanBtn: $("#twin-scan"),
     ikToggleBtn: $("#twin-ik-toggle"),
+    rangeToggleBtn: $("#twin-range-toggle"),
     ikLegend: $("#twin-ik-legend"),
     gridToggleBtn: $("#twin-grid-toggle"),
     homeBtn: $("#twin-home-btn"),
@@ -284,8 +288,11 @@ export function initOperatorUI(twinScene) {
     obsLblWx: $("#obs-lbl-wx"),
     obsFieldWy: $("#obs-field-wy"),
     obsFieldYaw: $("#obs-field-yaw"),
-    quickAddBoxBtn: $("#op-quick-add-box"),
-    quickAddCylBtn: $("#op-quick-add-cyl"),
+    addMenu: $("#twin-add-menu"),
+    addMenuBtns: Array.from(document.querySelectorAll("[data-add-menu]")),
+    addObjectBtn: $("#twin-add-object"),
+    stepFile: $("#twin-step-file"),
+    obsGestureHint: $("#obs-gesture-hint"),
     obstacleList: $("#op-obstacle-list"),
     obstaclesClearBtn: $("#op-obstacles-clear"),
 
@@ -772,6 +779,7 @@ export function initOperatorUI(twinScene) {
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-pressed", active ? "true" : "false");
     });
+    dom.addObjectBtn?.classList.toggle("active", next === "add_box" || next === "add_cylinder");
     if (dom.directGripperGroup) dom.directGripperGroup.hidden = next !== "direct_move";
     updateViaBar();
     updateDraftSummaryUI();
@@ -809,6 +817,21 @@ export function initOperatorUI(twinScene) {
     ui.detourSeededVia = false;
     twinScene.setViaPoints([]);
     updateViaBar();
+  }
+
+  async function deleteSelectedViaPoint() {
+    const idx = twinScene.getSelectedViaIndex();
+    if (idx < 0 || idx >= ui.viaPoints.length) return;
+    const rest = ui.viaPoints.filter((_, i) => i !== idx);
+    if (rest.length) {
+      ui.viaPoints = rest;
+      twinScene.setViaPoints(rest);
+      updateViaBar();
+    } else {
+      clearViaPointsState();
+    }
+    setPinnedCoord(null);
+    await replanActiveTask(true);
   }
 
   function ensureAutoSelectedForLoop() {
@@ -1298,6 +1321,15 @@ export function initOperatorUI(twinScene) {
     if (dom.obsFieldWy) dom.obsFieldWy.hidden = isCyl;
     if (dom.obsFieldYaw) dom.obsFieldYaw.hidden = isCyl;
 
+    [dom.obsInH, dom.obsInWx, dom.obsInWy].forEach((inp) => {
+      if (inp) inp.disabled = Boolean(sel.model);
+    });
+    if (dom.obsGestureHint) {
+      dom.obsGestureHint.textContent = sel.model
+        ? "3D 본체 드래그 이동 · 크기는 STEP 파일 그대로 · 충돌은 감싸는 상자로 검사"
+        : "3D 본체 드래그 이동 · 윗 화살표 높이 · 모서리 크기 조절";
+    }
+
     const setVal = (inp, val) => {
       if (!inp || document.activeElement === inp) return;
       inp.value = String(Math.round(Number(val) * 10) / 10);
@@ -1357,6 +1389,62 @@ export function initOperatorUI(twinScene) {
     } else {
       twinScene.showNotice("ok", `장애물 "${obs.label || obs.id}" 저장됨 · 본체 드래그로 이동하거나 Del로 삭제할 수 있습니다.`);
     }
+  }
+
+  function openAddMenu(btn) {
+    const box = btn.getBoundingClientRect();
+    dom.addMenu.hidden = false;
+    dom.addMenu.style.left = `${Math.max(8, Math.min(box.left, window.innerWidth - dom.addMenu.offsetWidth - 8))}px`;
+    dom.addMenu.style.top = `${box.bottom + 6}px`;
+    btn.setAttribute("aria-expanded", "true");
+    dom.addMenu.querySelector("[data-add-kind]").focus();
+  }
+
+  function closeAddMenu() {
+    if (!dom.addMenu || dom.addMenu.hidden) return null;
+    dom.addMenu.hidden = true;
+    const opener = dom.addMenuBtns.find((btn) => btn.getAttribute("aria-expanded") === "true") || null;
+    opener?.setAttribute("aria-expanded", "false");
+    return opener;
+  }
+
+  async function addStepFile(file) {
+    if (ui.runState === "running") {
+      twinScene.showNotice("warn", "로봇이 이동 중에는 장애물을 변경할 수 없습니다.");
+      return;
+    }
+    if (file.size > STEP_MAX_BYTES) {
+      twinScene.showNotice("fail", "STEP 파일은 30 MB까지 넣을 수 있습니다.");
+      return;
+    }
+    twinScene.showNotice("info", `"${file.name}" 파일을 읽는 중입니다.`);
+    const data = await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
+      reader.onerror = () => resolve("");
+      reader.readAsDataURL(file);
+    });
+    const res = await apiCall("/api/twin/step", { data });
+    if (!res?.ok) {
+      twinScene.showNotice("fail", res?.reason || "STEP 파일을 읽지 못했습니다.");
+      return;
+    }
+    const scene = twinScene.getData() || {};
+    const obs = findFreeFloorSpot({
+      id: `obs_manual_${Date.now().toString(36)}_step`,
+      source: "manual",
+      kind: "box",
+      model: res.model,
+      label: file.name.replace(/\.(step|stp)$/i, ""),
+      z_base_mm: Number(twinScene.getData()?.table_z_mm ?? 0),
+      width_x_mm: res.width_x_mm,
+      width_y_mm: res.width_y_mm,
+      height_mm: res.height_mm,
+      yaw_deg: 0,
+      enabled: true,
+    }, [...(scene.obstacles || []), ...(scene.objects || [])], scene.box);
+    await commitObstacle(obs);
+    setToolMode("edit");
   }
 
   async function toggleObstacle(obsId, enabled) {
@@ -2263,8 +2351,36 @@ export function initOperatorUI(twinScene) {
   dom.obsDeleteSelBtn?.addEventListener("click", () => {
     if (ui.selectedObstacleId) deleteObstacle(ui.selectedObstacleId);
   });
-  dom.quickAddBoxBtn?.addEventListener("click", () => setToolMode("add_box"));
-  dom.quickAddCylBtn?.addEventListener("click", () => setToolMode("add_cylinder"));
+  dom.addMenuBtns.forEach((btn) => {
+    btn.addEventListener("click", () => (dom.addMenu.hidden ? openAddMenu(btn) : closeAddMenu()));
+  });
+  dom.addMenu?.addEventListener("click", (event) => {
+    const kind = event.target.closest("[data-add-kind]")?.dataset.addKind;
+    if (!kind) return;
+    closeAddMenu();
+    if (kind === "step") dom.stepFile.click();
+    else setToolMode(kind);
+  });
+  dom.addMenu?.addEventListener("keydown", (event) => {
+    const items = Array.from(dom.addMenu.querySelectorAll("[data-add-kind]"));
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (step) {
+      event.preventDefault();
+      items[(items.indexOf(document.activeElement) + step + items.length) % items.length].focus();
+    } else if (event.key === "Escape") {
+      event.stopPropagation();
+      closeAddMenu()?.focus();
+    }
+  });
+  document.addEventListener("pointerdown", (event) => {
+    if (dom.addMenu && !dom.addMenu.hidden && !event.target.closest("#twin-add-menu, [data-add-menu]")) closeAddMenu();
+  }, true);
+  window.addEventListener("resize", () => closeAddMenu());
+  dom.stepFile?.addEventListener("change", () => {
+    const file = dom.stepFile.files[0];
+    dom.stepFile.value = "";
+    if (file) addStepFile(file);
+  });
   dom.obstaclesClearBtn?.addEventListener("click", clearManualObstacles);
 
   dom.gripperBtns.forEach((btn) => {
@@ -2287,6 +2403,12 @@ export function initOperatorUI(twinScene) {
     const next = !current;
     if (typeof twinScene.setIkReachVisible === "function") twinScene.setIkReachVisible(next);
     syncIkToggleUI(next);
+  });
+  dom.rangeToggleBtn?.addEventListener("click", () => {
+    const next = !twinScene.isCameraRangeVisible();
+    twinScene.setCameraRangeVisible(next);
+    dom.rangeToggleBtn.classList.toggle("active", next);
+    dom.rangeToggleBtn.setAttribute("aria-pressed", next ? "true" : "false");
   });
   dom.gridToggleBtn?.addEventListener("click", () => {
     const current = typeof twinScene.isPrecisionGridEnabled === "function"
@@ -2371,6 +2493,26 @@ export function initOperatorUI(twinScene) {
   // 전역 단축키: Escape(장애물 생성 취소), Delete/Backspace(선택된 수동 장애물 삭제)
   window.addEventListener("keydown", (event) => {
     const hasOpenDialog = Boolean(document.querySelector("dialog[open]"));
+    const active = document.activeElement;
+    if (canDeleteViaPointOnKey({
+      key: event.key,
+      activeTag: active?.tagName || "",
+      isContentEditable: Boolean(active?.isContentEditable),
+      hasOpenDialog,
+      operatorHidden: Boolean(document.getElementById("view-operator")?.hidden),
+      hasModifier: Boolean(event.ctrlKey || event.metaKey || event.altKey),
+      isComposing: Boolean(event.isComposing),
+      isRepeat: Boolean(event.repeat),
+      isDragging: twinScene.isDragging(),
+      isRunning: ui.runState === "running",
+      toolMode: ui.toolMode,
+      viaCount: ui.viaPoints.length,
+      selectedObstacle: getSelectedObstacle(),
+    })) {
+      event.preventDefault();
+      deleteSelectedViaPoint();
+      return;
+    }
     if (event.key === "Escape") {
       if (hasOpenDialog) return;
       if (ui.toolMode === "add_box" || ui.toolMode === "add_cylinder") {
@@ -2378,7 +2520,7 @@ export function initOperatorUI(twinScene) {
       }
       return;
     }
-    const active = document.activeElement;
+    if (ui.toolMode === "via_point") return;
     if (canDeleteSelectedObstacleOnKey({
       key: event.key,
       activeTag: active?.tagName || "",

@@ -254,6 +254,7 @@ async function loadReadiness() {
   }
   const warned = data.items.filter((i) => i.status === "warn").length;
   state.readyFailed = data.failed;
+  state.readyProblems = data.items.filter((i) => i.status === "fail").map((i) => `${i.id} ${i.title}: ${i.reason}`);
   if (data.failed && state.real) state.plan = null;
   $("#check-list").replaceChildren(...data.items.map(checkItem));
   if (!state.real) {
@@ -266,7 +267,7 @@ async function loadReadiness() {
       ? `점검 ${data.passed}/${data.total} · 실패 ${data.failed}개`
       : `점검 ${data.total}/${data.total} 통과${warned ? ` (경고 ${warned})` : ""}`;
     summary.title = data.failed
-      ? `필수 설정 ${data.total}개 중 ${data.passed}개 통과 · 실패 ${data.failed}개 — 엔지니어 탭에서 확인하세요.`
+      ? `필수 설정 ${data.total}개 중 ${data.passed}개 통과 · 실패 ${data.failed}개\n${state.readyProblems.join("\n")}`
       : `필수 설정 ${data.total}개 모두 통과${warned ? ` (경고 ${warned}개)` : ""}`;
   }
   refreshButtons();
@@ -520,7 +521,7 @@ function refreshButtons() {
 function goWhy(ready, estop) {
   if (state.busy) return "실행 중입니다. 끝날 때까지 기다리세요.";
   if (!state.real) return "시뮬레이션 모드입니다. 「작업자」 탭의 3D 화면에서 가상 로봇을 조작하세요.";
-  if (state.readyFailed) return `준비 점검 실패 ${state.readyFailed}개를 먼저 고칩니다. 왼쪽 빨간 항목을 보세요.`;
+  if (state.readyFailed) return `먼저 고칠 설정 ${state.readyFailed}개가 있습니다. 고친 뒤 화면을 새로고침하세요. ${(state.readyProblems || []).join(" / ")}`;
   if (!ready) return "「촬영」으로 만든 경로가 검사를 통과해야 「동작」이 켜집니다.";
   if (!estop) return "비상정지 확인란을 체크하면 「동작」이 켜집니다. 물체마다 다시 체크합니다.";
   return "「동작」을 누르면 한 번 더 확인합니다.";
@@ -591,7 +592,7 @@ async function runTest(name) {
   const data = await busy(test.text, () => api(test.path, { confirm: true, estop_ok: true }));
   let body = "";
   if (data.tool_pose) body = `끝단 X ${fmt(data.tool_pose[0])}, Y ${fmt(data.tool_pose[1])}, Z ${fmt(data.tool_pose[2])} mm · 관절 ${data.joints_deg.map((a) => fmt(a)).join(", ")}°`;
-  notice($(name === "slots" ? "#grid-notice" : "#test-notice"), data.ok ? "ok" : "fail", data.ok ? data.reason : "테스트 실패", data.ok ? body : data.reason || "", data.detail || "");
+  notice($("#test-notice"), data.ok ? "ok" : "fail", data.ok ? data.reason : "테스트 실패", data.ok ? body : data.reason || "", data.detail || "");
   if (data.ok && name === "slots") {
     loadPlaces();
     twinChanged();

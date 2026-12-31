@@ -97,6 +97,21 @@ export function snapAndClampPoint3D(pt, workspaceBox, { snap = false, stepMm = 1
   };
 }
 
+export function cameraRangeEnds(position, rays, floorZ, maxMm = 1500) {
+  const ends = rays.map((ray) => {
+    const length = Math.hypot(...ray);
+    const reach = ray[2] < 0 ? (floorZ - position[2]) / ray[2] : Infinity;
+    const onFloor = reach >= 0 && reach * length <= maxMm;
+    const t = onFloor ? reach : maxMm / length;
+    return { onFloor, point: position.map((v, i) => v + ray[i] * t) };
+  });
+  return { points: ends.map((e) => e.point), onFloor: ends.every((e) => e.onFloor) };
+}
+
+export function verticalDragDeltaMm(dyPx, mmPerPx, horizontalView) {
+  return (-dyPx * mmPerPx) / Math.max(0.35, Math.abs(horizontalView));
+}
+
 export function resolveActiveZTargetInfo(ctx) {
   if (!ctx || ctx.isRunning) return null;
   const mode = ctx.toolMode || "pick_place";
@@ -106,7 +121,7 @@ export function resolveActiveZTargetInfo(ctx) {
   const selectedObsId = ctx.selectedObstacleId ?? ctx.selectedId ?? null;
   const obstacles = Array.isArray(ctx.obstacles) ? ctx.obstacles : [];
   const selObs = selectedObsId ? obstacles.find((o) => o && o.id === selectedObsId) : null;
-  if (!selObs || selObs.source !== "manual") return null;
+  if (!selObs || selObs.source !== "manual" || selObs.model) return null;
 
   const obsBase = toFiniteNumber(selObs.z_base_mm);
   const zBaseObs = Number.isFinite(obsBase) ? obsBase : tableZ;
@@ -458,6 +473,22 @@ export function resolveJogResponseState(res) {
   };
 }
 
+export function findFreeFloorSpot(obs, others, ws, stepMm = 10) {
+  const radius = (o) => Math.hypot(Number(o.width_x_mm ?? o.long_mm ?? o.size_mm ?? 60), Number(o.width_y_mm ?? o.short_mm ?? o.width_x_mm ?? o.size_mm ?? 60)) / 2;
+  const own = radius(obs);
+  const [xMid, yMid] = [(ws[0][0] + ws[0][1]) / 2, (ws[1][0] + ws[1][1]) / 2];
+  let best = null;
+  for (let x = ws[0][0]; x <= ws[0][1]; x += stepMm) {
+    for (let y = ws[1][0]; y <= ws[1][1]; y += stepMm) {
+      const spot = clampObstacleNumericPatch(obs, { x_mm: x, y_mm: y }, ws);
+      const gap = Math.min(0, ...others.map((o) => Math.hypot(spot.x_mm - o.x_mm, spot.y_mm - o.y_mm) - own - radius(o)));
+      const far = Math.hypot(spot.x_mm - xMid, spot.y_mm - yMid);
+      if (!best || gap > best.gap || (gap === best.gap && far < best.far)) best = { spot, gap, far };
+    }
+  }
+  return best.spot;
+}
+
 export function clampObstacleNumericPatch(obs, patch, workspaceBox) {
   const b = getWorkspaceBounds(workspaceBox);
   const spanX = Math.max(20, b.x1 - b.x0);
@@ -473,7 +504,12 @@ export function clampObstacleNumericPatch(obs, patch, workspaceBox) {
 
   let wx = clamp(pickNum("width_x_mm", 80), 20, kind === "cylinder" ? Math.min(spanX, spanY) : spanX);
   let wy = kind === "cylinder" ? wx : clamp(pickNum("width_y_mm", 80), 20, spanY);
-  const h = Math.round(clamp(pickNum("height_mm", 60), 10, 350));
+  let h = Math.round(clamp(pickNum("height_mm", 60), 10, 350));
+  if (obs?.model) {
+    wx = Number(obs.width_x_mm);
+    wy = Number(obs.width_y_mm);
+    h = Number(obs.height_mm);
+  }
   const yaw = round1(clamp(pickNum("yaw_deg", 0), -180, 180));
 
   let hx;
@@ -497,8 +533,8 @@ export function clampObstacleNumericPatch(obs, patch, workspaceBox) {
     kind,
     x_mm: cx,
     y_mm: cy,
-    width_x_mm: round1(wx),
-    width_y_mm: round1(wy),
+    width_x_mm: obs?.model ? wx : round1(wx),
+    width_y_mm: obs?.model ? wy : round1(wy),
     height_mm: h,
     yaw_deg: yaw,
   };
@@ -571,6 +607,30 @@ export function shouldStopBeforeAutoExecute({ real = false, plan = null } = {}) 
   if (real) return true;
   if (plan.status === "detour_proposed") return true;
   return false;
+}
+
+export function canDeleteViaPointOnKey({
+  key = "",
+  activeTag = "",
+  isContentEditable = false,
+  hasOpenDialog = false,
+  operatorHidden = false,
+  hasModifier = false,
+  isComposing = false,
+  isRepeat = false,
+  isDragging = false,
+  isRunning = false,
+  toolMode = "",
+  viaCount = 0,
+  selectedObstacle = null,
+} = {}) {
+  if (key !== "Delete" && key !== "Backspace" && key !== "Escape") return false;
+  if (operatorHidden || hasModifier || isComposing || isRepeat) return false;
+  if (hasOpenDialog || isContentEditable || isDragging || isRunning) return false;
+  const tag = String(activeTag || "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return false;
+  if (viaCount < 1) return false;
+  return toolMode === "via_point" || (toolMode === "edit" && !selectedObstacle);
 }
 
 export function canDeleteSelectedObstacleOnKey({

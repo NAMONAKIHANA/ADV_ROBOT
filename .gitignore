@@ -17,8 +17,12 @@ code/config/place*.json
 code/logs/run_log.csv
 code/logs/demo_log.csv
 code/logs/app_log.csv
+code/logs/twin_log.csv
+code/logs/robot_events.csv
+code/logs/position_error.csv
 code/config/calib_board.json
 code/config/calib
 code/captures/plan.json
 code/captures/plan.png
 .omc/
+수정기록/

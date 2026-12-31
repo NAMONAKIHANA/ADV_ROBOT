@@ -9,6 +9,7 @@
 """
 
 import argparse
+import base64
 import copy
 import csv
 import importlib
@@ -38,6 +39,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE / folder) for folder in ("camera", "robot", "twin", "tools")]
 import gripper_tools
+import operations
 import pick_engine
 import readiness
 
@@ -48,6 +50,7 @@ PORT = 8765
 CAMERA_IP = "192.168.23.203"
 GRIPPER_QUIET_S = 5.0
 BODY_MAX = 64 * 1024
+STEP_BODY_MAX = 41 * 1024 * 1024
 BUSY = "실행 중입니다. 지금 실행이 끝난 뒤 다시 누르세요."
 NOT_CONFIRMED = "확인이 빠졌습니다. 비상정지 버튼 옆에 사람이 있는지 확인하고 다시 누르세요. 로봇은 움직이지 않았습니다."
 SIM_WAYPOINT_S = 0.01
@@ -325,6 +328,7 @@ class TwinRunner:
         self._pending_confirm: dict | None = None
         self._paused_scene: dict | None = None
         self._resume_payload: dict | None = None
+        self._cycle: dict | None = None
         self._message = ""
         self._error = ""
 
@@ -569,6 +573,10 @@ class TwinRunner:
 
     def _finish(self, state: str, message: str = "", error: str = "") -> None:
         stale_token = None
+        if state == "error":
+            self._log_cycle("실패", error or message)
+        elif state == "stopped":
+            self._log_cycle("중단", message)
         with self._cond:
             if self.app.real and state in ("stopped", "error") and self._held_object_id is not None:
                 if HELD_ABORT_GUIDE not in message:
@@ -636,6 +644,50 @@ class TwinRunner:
             self.app.vault.consume(discard_tok)
         return None
 
+    def _known_objects(self) -> list[dict]:
+        if not self.app.real and self.app.sim is not None:
+            return [dict(o) for o in self.app.sim.snapshot()["objects"]]
+        with self.app.twin_state_lock:
+            return [dict(o) for o in self.app._twin_objects_cache]
+
+    def _cycle_name(self, plan_record: dict, objects: list[dict]) -> str:
+        path = plan_record.get("safe_path") or []
+        ids = [str(w.get("object_id")) for w in path if str(w.get("gripper_action") or "").strip().lower() == "close"]
+        known = {str(o.get("id")): str(o.get("class") or "") for o in objects}
+        return "·".join(dict.fromkeys(known.get(i) or "미확인" for i in ids))
+
+    def _exec_cycle(self, plan_record: dict, robot_io, robot, gripper, limits) -> bool:
+        objects = self._known_objects()
+        self._cycle = {
+            "name": self._cycle_name(plan_record, objects), "began": time.monotonic(), "moved": self.app.moved, "reached": -1,
+            "path": plan_record.get("safe_path") or [], "objects": objects, "obstacles": self.app._combined_obstacles(),
+        }
+        done = self._exec_plan(plan_record, robot_io, robot, gripper, limits)
+        if done:
+            self._log_cycle("완주", "")
+        return done
+
+    def _log_cycle(self, result: str, reason: str) -> None:
+        cycle, self._cycle = self._cycle, None
+        count = self.app.moved - cycle["moved"] if cycle else 0
+        if (result == "완주" and not count) or (result == "중단" and cycle is None):
+            return
+        seconds, when = time.monotonic() - cycle["began"] if cycle else None, datetime.now()
+        try:
+            operations.log_run(self.app.root, self.app.real, cycle["name"] if cycle else "", result, reason, count, seconds, when)
+        except (OSError, ValueError) as error:
+            print(f"작업 기록을 저장하지 못했습니다: {error}", file=sys.stderr)
+        if result != "실패":
+            return
+        with self._cond:
+            held = self._held_object_id
+        self.app.save_incident("operator", when, lambda: {
+            "object": cycle["name"] if cycle else "", "reason": reason, "seconds": None if seconds is None else round(seconds, 1),
+            "path": cycle["path"] if cycle else [], "reached": cycle["reached"] if cycle else -1, "holding": held is not None,
+            "objects": cycle["objects"] if cycle else self._known_objects(),
+            "obstacles": cycle["obstacles"] if cycle else self.app._combined_obstacles(),
+        })
+
     def _exec_plan(self, plan_record: dict, robot_io, robot, gripper, limits) -> bool:
         safe_path = plan_record.get("safe_path") or []
         path_joints = plan_record.get("path_joints") or []
@@ -702,6 +754,7 @@ class TwinRunner:
                 cap = float(limits.speed_max_mm_s)
                 speed = cap if req_speed is None or req_speed <= 0.0 else min(req_speed, cap)
                 robot_io.move_to(robot, limits, pose, speed, xy_free=False)
+                self._cycle["reached"] = idx
                 if self._is_stop_requested():
                     return False
                 try:
@@ -777,6 +830,7 @@ class TwinRunner:
                 prev_held = self.app.sim.snapshot()["held_object_id"]
                 all_obs = self.app._combined_obstacles()
                 self.app.sim.apply_waypoint(wp, wp_joints, all_obstacles=all_obs)
+                self._cycle["reached"] = idx
                 snap = self.app.sim.snapshot()
                 carry_dz = self.app.sim.held_carry_dz_mm()
                 grip_act = str(wp.get("gripper_action") or "").strip().lower()
@@ -882,7 +936,7 @@ class TwinRunner:
                             chosen_home = self.app._consume_token_checked_unlocked(home_plan["token"])
                         if chosen_home is None:
                             return None
-                    if not self._exec_plan(chosen_home, robot_io, robot, gripper, limits):
+                    if not self._exec_cycle(chosen_home, robot_io, robot, gripper, limits):
                         return None
                     flange_pose = robot.tool_pose()
                     cur_pose = robot_io.to_tip(limits, flange_pose)
@@ -962,7 +1016,7 @@ class TwinRunner:
             planner = _twin_planner_mod()
 
             # 루프 1: 이미 계획·승인된 경로 실행
-            if not self._exec_plan(initial_plan, robot_io, robot, gripper, limits):
+            if not self._exec_cycle(initial_plan, robot_io, robot, gripper, limits):
                 self._finish("stopped", message="작업을 중단했습니다.")
                 return
 
@@ -1108,7 +1162,7 @@ class TwinRunner:
                             self._finish("stopped", message="장면이 변경되어 확인 번호가 만료되었습니다. 경로를 다시 계획하세요.")
                             return
 
-                    if not self._exec_plan(chosen, robot_io, robot, gripper, limits):
+                    if not self._exec_cycle(chosen, robot_io, robot, gripper, limits):
                         self._finish("stopped", message="작업을 중단했습니다.")
                         return
                     record_placed(chosen, (slot_x, slot_y))
@@ -1199,7 +1253,7 @@ class TwinRunner:
                         return
 
                 prev_path_sig = _path_signature(chosen.get("safe_path") or [])
-                if not self._exec_plan(chosen, robot_io, robot, gripper, limits):
+                if not self._exec_cycle(chosen, robot_io, robot, gripper, limits):
                     self._finish("stopped", message="작업을 중단했습니다.")
                     return
 
@@ -1286,6 +1340,17 @@ def _read_json(path: Path) -> dict | None:
         return None
 
 
+def _table_area(root: Path) -> dict | None:
+    data = _read_json(root / "config" / "table.json")
+    try:
+        x, y = ([float(v) for v in data[key]] for key in ("x_mm", "y_mm"))
+    except (TypeError, KeyError, ValueError):
+        return None
+    if len(x) != 2 or len(y) != 2 or not all(map(math.isfinite, x + y)) or x[0] >= x[1] or y[0] >= y[1]:
+        return None
+    return {"x_mm": x, "y_mm": y}
+
+
 def _status_reader(robot_io, ip: str):
     class StatusReader(robot_io.RealRobot):
         def _connect_bridge(self, ip: str) -> None:
@@ -1323,6 +1388,10 @@ class App:
         self.watch = None
         self.watch_lock = threading.Lock()
         self.gripper_seen: float | None = None
+        self._unsafe_seen: frozenset[str] = frozenset()
+        self._measured: dict | None = None
+        self._shot: dict | None = None
+        self._prepared: dict = {}
         self.archive_done = None
         self.frame_assets = None  # (회차 ID, 배열, 저장 작업). 첫 앱 촬영 전에는 D8이 저장한 파일을 읽는다.
 
@@ -1338,6 +1407,7 @@ class App:
         self._vault = None
         self._manual_obstacles = None
         self._macros = None
+        self.step_models = importlib.import_module("step_model").StepModelStore(self.root / "captures" / "step_models")
         self.saved_places = _twin_obstacles_mod().SavedPlaceStore(self.root / "captures" / "saved_places.json")
 
         if self.real:
@@ -1580,9 +1650,30 @@ class App:
         robot, camera = _answers([limits.ip, CAMERA_IP])
         with self.watch_lock:
             gripper = self._gripper_state(self._gripper_inputs(robot_io, limits.ip, robot))
+            self._watch_safety(robot_io)
         if gripper == "open" and not self.twin_runner.is_active():
             self.twin_runner.clear_held_state()
         return {"ok": True, "robot": robot, "camera": camera, "gripper": gripper}
+
+    def _watch_safety(self, robot_io) -> None:
+        latest, lock = getattr(self.watch, "_latest", None), getattr(self.watch, "_lock", None)
+        if not isinstance(latest, dict) or lock is None:
+            return
+        with lock:
+            item = latest.get("status/operation")
+        if item is None or not isinstance(item[1], dict) or time.monotonic() - item[0] > robot_io.STATUS_STALE_S:
+            return
+        labels = {"isCollision": "충돌", "emergencyButtonStatus": "비상정지", "emergencySWStatus": "비상정지",
+                  "safeguardEvent": "안전 정지", "malfunctionEvent": "고장"}
+        unsafe = {key: item[1][key] for key, safe in robot_io.SAFE_OPERATION.items() if key in item[1] and item[1][key] != safe}
+        kinds = frozenset(labels[key] for key in unsafe)
+        for kind in sorted(kinds - self._unsafe_seen):
+            detail = ", ".join(f"{key}={value}" for key, value in unsafe.items() if labels[key] == kind)
+            try:
+                operations.log_event(self.root, kind, detail)
+            except OSError as error:
+                print(f"로봇 안전 신호를 기록하지 못했습니다: {error}", file=sys.stderr)
+        self._unsafe_seen = kinds
 
     def _gripper_inputs(self, robot_io, ip: str, robot_up: bool) -> list[int] | None:
         try:
@@ -1647,6 +1738,38 @@ class App:
             reason = f"촬영에 사용한 카메라 연결을 확인할 수 없습니다: {error}"
         self._discard_frame()
         return f"{reason} 다시 촬영하세요."
+
+    def _remember_shot(self, color, depth, quality: dict | None = None) -> None:
+        if color is not None:
+            self._shot = {"at": datetime.now(), "color": color, "depth": depth, "valid_target": (quality or {}).get("target_bbox_valid_fraction")}
+
+    def save_incident(self, source: str, when: datetime, collect) -> None:
+        try:
+            data, shot = collect(), self._shot if self.real else None
+            keep = ("x_mm", "y_mm", "z_mm")
+            path = [{"name": str(w.get("name") or f"경유점 {i}"), **{k: _safe_float(w.get(k)) for k in keep},
+                     "grip": {"close": "닫기", "open": "열기"}.get(str(w.get("gripper_action") or "").strip().lower(), str(w.get("gripper") or ""))}
+                    for i, w in enumerate(data["path"], 1)]
+            shape = ("x_mm", "y_mm", "width_x_mm", "width_y_mm", "long_mm", "short_mm", "size_mm", "yaw_deg")
+            brief = lambda item, name: {"name": name, "round": item.get("kind") == "cylinder" or bool(item.get("round")),
+                                        **{k: _safe_float(item[k]) for k in shape if item.get(k) is not None}}
+            operations.save_incident(self.root, when, self.real, source, {
+                **data, "path": path, "box": [list(axis) for axis in (self._robot()[1] if self.real else self.sim.limits).workspace_mm[:2]],
+                "objects": [brief(o, str(o.get("class") or o.get("name") or "물체")) for o in data["objects"]],
+                "obstacles": [brief(o, str(o.get("label") or "장애물")) for o in data["obstacles"] if o.get("enabled", True)],
+                "shot": None if shot is None else {"time": shot["at"].strftime("%Y-%m-%d %H:%M:%S"), "age_s": round((when - shot["at"]).total_seconds(), 1), "valid_target": shot["valid_target"]},
+            }, shot and shot["color"], shot and shot["depth"])
+        except Exception as error:
+            print(f"실패 기록을 저장하지 못했습니다: {error}", file=sys.stderr)
+
+    def incidents(self, _body: dict) -> dict:
+        return operations.incident_list(self.root)
+
+    def incident(self, body: dict) -> dict:
+        found = operations.incident_detail(self.root, str(body.get("id") or ""))
+        if found is None:
+            raise Reply("실패 기록을 찾지 못했습니다. 오래된 기록은 지워졌을 수 있습니다.", 404)
+        return found
 
     def _record_timing(self, cycle_id: str, event: str, timings: dict, **details) -> None:
         path = self.root / "captures" / "timings.jsonl"
@@ -1758,6 +1881,7 @@ class App:
         self.stage_s, self.prepare_s, self.target_path = {}, 0.0, None
         frame, pending, timings = {}, {}, {}
         out = {}
+        self._shot, self._prepared = None, {}
         if self.finder:
             self.frame_assets = (self.cycle_id, {}, {})
         try:
@@ -1773,6 +1897,8 @@ class App:
                                 depth_quality=frame.get("depth_quality"), base_target=frame.get("base_target"))
             if self.finder:
                 self._archive_images(pending)
+                self._remember_shot(pending.get(self.image_path("target")), pending.get(self.root / "captures" / "scene_depth.tiff"), frame.get("depth_quality"))
+        self._prepared = out
         return {**out, "prepare_s": round(self.prepare_s, 2), "frame_id": self.cycle_id if self.finder else None,
                 "target_image": self.image_path("target") in pending if self.finder else self.image_path("target").is_file()}
 
@@ -1781,7 +1907,7 @@ class App:
         failed = self._failed_checks()
         timings["readiness"] = time.perf_counter_ns() - began
         if failed:
-            raise Reply(f"준비 점검을 통과하지 못한 항목이 있습니다: {failed}. 왼쪽 점검 목록에서 고칠 날을 확인하세요.")
+            raise Reply(f"준비 점검을 통과하지 못한 항목이 있습니다: {failed}. 엔지니어 화면의 「동작」 아래 안내를 보고 고치세요.")
         began = time.perf_counter_ns()
         problem = self._wait_pose_problem()
         timings["wait_pose_check"] = time.perf_counter_ns() - began
@@ -1803,6 +1929,8 @@ class App:
         stages.append({"name": "경로", "ok": p["ok"], "reason": p["reason"], "seconds": round(timings["plan"] / 1e9, 2)})
         base = _read_json(self.root / "captures" / "base_target.json") or {}
         found = _read_json(self.target_path) if self.target_path else None
+        if base:
+            self._remember_measured([{"name": base.get("name") or "물체", "x_mm": base.get("x_mm"), "y_mm": base.get("y_mm"), "z_mm": base.get("z_mm")}])
         return {**p, "stage": "" if p["ok"] else "경로", "stages": stages, "target": found, "base": base, "moved": self.moved}
 
     # ---------- 동작 ----------
@@ -1835,8 +1963,15 @@ class App:
                 out["prepare_s"] = round(self.prepare_s, 2)
             out["total_s"] = round(self.prepare_s + out.get("motion_s", 0.0), 1) if out["completed"] else ""
             self._record_timing(self.cycle_id, "execute", timings, ok=out["completed"], reason=out["reason"])
+            when, seconds = datetime.now(), (time.perf_counter_ns() - began) / 1e9
+            if not out["completed"]:
+                base, legs = self._prepared.get("base") or {}, out.get("legs_s") or []
+                self.save_incident("engineer", when, lambda: {
+                    "object": base.get("name") or "", "reason": out["reason"], "seconds": round(seconds, 1), "path": self._prepared.get("path") or [],
+                    "reached": len(legs) - 1, "holding": None, "objects": [base] if base else [], "obstacles": [],
+                })
             try:
-                self._log_demo(out)
+                self._log_demo(out, when)
             except (OSError, UnicodeError, csv.Error) as error:
                 out["log_warning"] = f"시연 기록을 저장하지 못했습니다: {error}"
                 print(out["log_warning"], file=sys.stderr)
@@ -1844,13 +1979,13 @@ class App:
             self.moved += 1
         return {**out, "moved": self.moved}
 
-    def _log_demo(self, out: dict) -> None:
+    def _log_demo(self, out: dict, when: datetime) -> None:
         """「동작」 한 번을 demo_log.csv 한 줄로 남긴다. 열은 2_summarize_log.py, 5_failure_cases.py가 그대로 읽는 모양이다."""
         self.demo_runs += 1
         done, obj, spot = out["completed"], out.get("object") or {}, out["slot"]
         stages = [self.stage_s.get(s, 0.0) for s in self.run_all.STAGES[:3]]
         row = [
-            self.demo, self.demo_runs, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "실제 장비", "",
+            self.demo, self.demo_runs, when.strftime("%Y-%m-%d %H:%M:%S"), "실제 장비", "",
             "완주" if done else f"4단계 {self.run_all.STAGES[3]}", "" if done else out["reason"], *stages, round(sum(out.get("legs_s") or []), 1) if done else "",
             "기본", *([obj["name"], f"{obj['x_mm']:.1f}", f"{obj['y_mm']:.1f}", f"({spot['x_mm']:.1f}, {spot['y_mm']:.1f})"] if done else [""] * 4), out["total_s"],
         ]
@@ -1942,6 +2077,7 @@ class App:
                 "mode": "sim",
                 "camera_setup": setup,
                 "box": [list(axis) for axis in limits.workspace_mm],
+                "table": _table_area(self.root),
                 "home": list(snap["current_pose"]) if h is None else [h.x_mm, h.y_mm, h.z_mm, *h.rotation_deg],
                 "home_joints": home_joints,
                 "current_joints": cur_joints,
@@ -2051,6 +2187,7 @@ class App:
             "mode": "real",
             "camera_setup": setup,
             "box": [list(axis) for axis in limits.workspace_mm],
+            "table": _table_area(self.root),
             "home": home_list,
             "home_joints": home_joints,
             "current_joints": cur_joints,
@@ -2091,6 +2228,52 @@ class App:
     def manager_summary(self, _body: dict) -> dict:
         return _summarize_csv_logs(self.root, self.moved, self.real)
 
+    def manager_insights(self, body: dict) -> dict:
+        return operations.insights(self.root, body.get("days"), body.get("mode"))
+
+    def _remember_measured(self, objects: list[dict]) -> None:
+        self._measured = {"time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "id": uuid4().hex, "objects": objects}
+
+    def shot_details(self, _body: dict) -> dict:
+        if self.archive_done is not None:
+            with suppress(Exception):
+                self.archive_done.result(timeout=5)
+        return operations.shot_details(self.root)
+
+    def position_errors(self, _body: dict) -> dict:
+        return {"ok": True, "measured": self._measured, **operations.position_errors(self.root, "real" if self.real else "sim")}
+
+    def add_position_error(self, body: dict) -> dict:
+        measured = self._measured
+        if measured is None or body.get("shot") != measured["id"]:
+            raise Reply("그사이 새로 촬영했거나 촬영 결과가 없습니다. 물체를 다시 고르세요.", 409)
+        number = body.get("object")
+        if type(number) is not int or not 0 <= number < len(measured["objects"]):
+            raise Reply("비교할 물체를 고르세요.", 400)
+        picked = measured["objects"][number]
+        actual = {key: _safe_float(body.get(key)) for key in ("x_mm", "y_mm", "z_mm")}
+        if actual["x_mm"] is None or actual["y_mm"] is None:
+            raise Reply("실제 X, Y를 숫자로 넣으세요.", 400)
+        gaps = [abs(float(picked[key]) - actual[key]) for key in actual if actual[key] is not None and picked.get(key) is not None]
+        if not gaps or max(gaps) > operations.ERROR_LIMIT_MM:
+            raise Reply("잰 위치와 실제 위치가 너무 다릅니다. 다른 물체를 골랐거나 좌표를 잘못 넣었는지 확인하세요. 기록하지 않았습니다.", 400)
+        operations.add_position_error(self.root, "real" if self.real else "sim", picked, actual)
+        return self.position_errors({})
+
+    def robot_tip(self, _body: dict) -> dict:
+        if not self.real:
+            return {"ok": True, "tip": list(self.sim.snapshot()["current_pose"][:3])}
+        robot_io, limits = self._robot()
+        flange, _ = robot_io.read_now(True, limits)
+        tip = robot_io.to_tip(limits, flange)
+        return {"ok": True, "tip": [tip.x_mm, tip.y_mm, tip.z_mm]}
+
+    def phone_status(self, _body: dict) -> dict:
+        return operations.phone_status()
+
+    def phone_test(self, _body: dict) -> dict:
+        return operations.phone_test()
+
     def twin_scan(self, _body: dict) -> dict:
         if self.twin_runner.is_active():
             raise Reply(BUSY, 409)
@@ -2109,6 +2292,7 @@ class App:
                 self._has_scanned = True
                 self._invalidate_vault_and_bump_epoch_unlocked()
                 combined = self._combined_obstacles_unlocked()
+            self._remember_scan(snap["objects"])
             return {
                 "ok": True,
                 "objects": [dict(o) for o in snap["objects"]],
@@ -2175,6 +2359,9 @@ class App:
             self._twin_scanned_real = True
             self._invalidate_vault_and_bump_epoch_unlocked()
             combined = self._combined_obstacles_unlocked()
+        self._remember_scan(objects)
+        if isinstance(color, np.ndarray) and color.size > 0:
+            self._remember_shot(color, scan.get("depth"))
         return {
             "ok": True,
             "objects": objects,
@@ -2186,6 +2373,20 @@ class App:
             "frame_id": frame_id,
         }
 
+    def add_step_model(self, body: dict) -> dict:
+        try:
+            data = base64.b64decode(str(body.get("data") or ""), validate=True)
+            (x_lo, x_hi), (y_lo, y_hi), _ = self._robot()[1].workspace_mm
+            return {"ok": True, **self.step_models.add(data, (x_hi - x_lo, y_hi - y_lo))}
+        except ValueError as error:
+            raise Reply(str(error), 400) from error
+
+    def step_model_mesh(self, body: dict) -> dict:
+        mesh = self.step_models.mesh(str(body.get("id") or ""))
+        if mesh is None:
+            raise Reply("STEP 물체의 모양 파일이 없습니다. 파일을 다시 추가하세요.", 404)
+        return {"ok": True, **mesh}
+
     def twin_obstacles(self, body: dict) -> dict:
         action = str(body.get("action") or "").strip().lower()
         with self.twin_state_lock:
@@ -2196,6 +2397,11 @@ class App:
                     obs = body.get("obstacle")
                     if not isinstance(obs, dict):
                         obs = {k: v for k, v in body.items() if k != "action"}
+                    if obs.get("model") is not None:
+                        size = self.step_models.size(obs["model"])
+                        if size is None:
+                            raise Reply("STEP 물체의 모양 파일이 없습니다. 파일을 다시 추가하세요.", 400)
+                        obs = {**obs, **size, "kind": "box"}
                     updated_manual = self.manual_obstacles.upsert(obs)
                     self._manual_obstacles_cache = [dict(o) for o in updated_manual]
                 elif action == "delete":
@@ -2232,6 +2438,11 @@ class App:
             "obstacles": combined,
             "manual_obstacles": manual,
         }
+
+    def _remember_scan(self, objects: list[dict]) -> None:
+        self._remember_measured([
+            {"name": str(o.get("class") or "물체"), "x_mm": o.get("x_mm"), "y_mm": o.get("y_mm"), "z_mm": o.get("z_top_mm")} for o in objects
+        ])
 
     def twin_plan(self, body: dict) -> dict:
         if self.lock.locked() or self.twin_runner.is_running():
@@ -2642,6 +2853,8 @@ class App:
         return cv2.imdecode(np.fromfile(path, dtype=np.uint8), flags) if path and path.is_file() else None
 
     def image_bytes(self, name: str, frame_id: str | None) -> bytes | None:
+        if name == "depth":
+            return operations.depth_png(self.root / "captures" / "scene_depth.tiff")
         path, assets = self.image_path(name), self.frame_assets
         if frame_id and (assets is None or assets[0] != frame_id):
             return None
@@ -2660,8 +2873,17 @@ GET_ROUTES = {
     "/api/twin/robot": App.twin_robot,
     "/api/twin/run_status": App.twin_run_status,
     "/api/manager/summary": App.manager_summary,
+    "/api/engineer/shot": App.shot_details,
+    "/api/engineer/errors": App.position_errors,
+    "/api/engineer/incidents": App.incidents,
+    "/api/engineer/phone": App.phone_status,
 }
 POST_ROUTES = {
+    "/api/twin/step": App.add_step_model,
+    "/api/manager/insights": App.manager_insights,
+    "/api/engineer/errors": App.add_position_error,
+    "/api/engineer/tip": App.robot_tip,
+    "/api/engineer/phone/test": App.phone_test,
     "/api/camera/check": App.check_camera,
     "/api/prepare": App.prepare,
     "/api/execute": App.execute,
@@ -2679,7 +2901,7 @@ POST_ROUTES = {
     "/api/twin/places": App.twin_places,
     "/api/twin/sim/reset": App.twin_sim_reset,
 }
-UNLOCKED_POST_ROUTES = frozenset({"/api/twin/stop", "/api/twin/resume", "/api/twin/plan"})
+UNLOCKED_POST_ROUTES = frozenset({"/api/twin/step", "/api/twin/stop", "/api/twin/resume", "/api/twin/plan", "/api/manager/insights", "/api/engineer/errors", "/api/engineer/phone/test"})
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -2746,16 +2968,25 @@ class Handler(SimpleHTTPRequestHandler):
         path = url.path
         if path in GET_ROUTES:
             self._call(GET_ROUTES[path], {}, locked=False)
+        elif path == "/api/twin/step_model":
+            self._call(App.step_model_mesh, {"id": parse_qs(url.query).get("id", [""])[0]}, locked=False)
+        elif path == "/api/engineer/incident":
+            self._call(App.incident, {"id": parse_qs(url.query).get("id", [""])[0]}, locked=False)
+        elif path == "/api/engineer/incident_image":
+            query = parse_qs(url.query)
+            name, kind = query.get("id", [""])[0], query.get("kind", [""])[0]
+            self._image(lambda: operations.incident_image(self.app.root, name, kind), "image/jpeg" if kind == "color" else "image/png")
         elif path.startswith("/api/image/"):
-            self._image(path.rsplit("/", 1)[-1], parse_qs(url.query).get("frame", [None])[0])
+            name, frame_id = path.rsplit("/", 1)[-1], parse_qs(url.query).get("frame", [None])[0]
+            self._image(lambda: self.app.image_bytes(name, frame_id))
         elif path.startswith("/api/"):
             self._send(404, {"ok": False, "reason": "없는 주소입니다."})
         else:
             super().do_GET()
 
-    def _image(self, name: str, frame_id: str | None) -> None:
+    def _image(self, read, kind: str = "image/png") -> None:
         try:
-            data = self.app.image_bytes(name, frame_id)
+            data = read()
         except (ValueError, OSError) as error:
             self._send(500, {"ok": False, "reason": f"그림을 읽지 못했습니다: {error}"})
             return
@@ -2763,7 +2994,7 @@ class Handler(SimpleHTTPRequestHandler):
             self._send(404, {"ok": False, "reason": "그림이 아직 없습니다."})
             return
         self.send_response(200)
-        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Type", kind)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -2771,7 +3002,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def _body(self) -> dict | None:
         length = int(self.headers.get("Content-Length") or 0)
-        if length > BODY_MAX:
+        if length > (STEP_BODY_MAX if urlparse(self.path).path == "/api/twin/step" else BODY_MAX):
             return None
         try:
             data = json.loads(self.rfile.read(length) or b"{}")

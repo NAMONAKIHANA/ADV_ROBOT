@@ -34,6 +34,12 @@ MAX_INFLATE_RETRIES = 2
 OVER_CLEAR_EXTRA_MM = 25.0
 AUTO_REMAINING_RADIUS_MM = 50.0
 JAW_CLEARANCE_MARGIN_MM = 2.0
+WRIST_LEAN_DEG = (15.0, 30.0, 45.0)
+WRIST_LEAN_HEADINGS_DEG = (0.0, 90.0, -90.0, 180.0)
+WRIST_LEAN_COST_MM_PER_DEG = 1.0
+BASE_ROUTE_RADIUS_MM = 290.0
+WRIST_CAMERA_ENVELOPE_MM = (-185.0, -65.0, 150.0)
+WRIST_CAMERA_CHECK_TILT_DEG = 5.0
 EPS = 1e-9
 
 _MOD_CACHE: dict[Path, ModuleType] = {}
@@ -567,6 +573,39 @@ def _gripper_body_shape(gripper: dict | None, limits) -> tuple[float, float] | N
     return min(float(g["body_length_mm"]), length_mm), 0.5 * float(g["body_diameter_mm"])
 
 
+_ARM_POINTS: dict[str, list[np.ndarray]] = {}
+
+
+def _arm_points(rv) -> list[np.ndarray]:
+    key = str(rv.MODEL_PATH)
+    if key not in _ARM_POINTS:
+        with np.load(rv.MODEL_PATH) as model:
+            _ARM_POINTS[key] = [np.asarray(model[f"v{i}"], dtype=float)[::3] for i in range(4)]
+    return _ARM_POINTS[key]
+
+
+def self_clearance_mm(rv, dh: np.ndarray, q, tool: list[tuple[float, float, float]]) -> float:
+    frames = rv.link_frames(dh, q)
+    points = np.vstack([p @ f[:3, :3].T + f[:3, 3] for p, f in zip(_arm_points(rv), frames)])
+    rel = points - frames[6][:3, 3]
+    along = rel @ frames[6][:3, 2]
+    radial = np.sqrt(np.maximum(0.0, np.einsum("ij,ij->i", rel, rel) - along**2))
+    best = math.inf
+    for start, end, radius in tool:
+        out = np.maximum(np.maximum(start - along, along - end), 0.0)
+        side = radial - radius
+        gap = np.where(out > 0.0, np.hypot(out, np.maximum(side, 0.0)), side)
+        best = min(best, float(gap.min()))
+    return best
+
+
+def _tool_cylinders(gripper: dict | None, limits, held_obj: dict | None = None) -> list[tuple[float, float, float]]:
+    length, radius, _, _, protrude = _gripper_volumes(gripper, limits, held_obj)
+    jaw_len, _, _ = _open_gripper_tiers(gripper, limits)
+    body_len, body_r = _gripper_body_shape(gripper, limits) or (max(0.0, length - jaw_len), 49.5)
+    return [(0.0, body_len, body_r), (max(0.0, length - jaw_len), length + protrude, radius)]
+
+
 def _point_to_segment_dist_2d(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
     ab = b - a
     ab_sq = float(np.dot(ab, ab))
@@ -796,6 +835,13 @@ def _check_sample_collisions(
                     hit = True
                     candidate_pt = body_end
 
+        if not hit and float(tool_z[2]) > -math.cos(math.radians(WRIST_CAMERA_CHECK_TILT_DEG)):
+            back, front, radius = WRIST_CAMERA_ENVELOPE_MM
+            camera_end = flange_pos + tool_z * front
+            if _tool_cylinder_hits_obstacle(flange_pos + tool_z * back, camera_end, radius, obs, margin_mm):
+                hit = True
+                candidate_pt = camera_end
+
         if not hit:
             for link_idx in range(6):
                 a = origins[link_idx]
@@ -881,6 +927,9 @@ def check_linear_segment(
             "end_joints": None,
         }
 
+    tool = _tool_cylinders(gripper, limits, held_obj)
+    self_limit = min(SAFETY_MARGIN_MM, self_clearance_mm(rv, dh, q0, tool) - 0.5)
+
     def eval_sample(frac: float, prev_q: np.ndarray):
         tip_mat, pose = _interp_sample_pose(rv, rio, start_mat, start_pos, delta_pos, turn, frac)
         err = _check_pose_bounds(rio, limits, pose, speed_chk)
@@ -889,6 +938,8 @@ def check_linear_segment(
         q = rv.solve(dh, prev_q, tip_mat @ to_flange)
         if q is None:
             return None, pose, f"도달 불가(IK 실패): X {pose.x_mm:.0f}, Y {pose.y_mm:.0f}, Z {pose.z_mm:.0f} mm", [], [round(pose.x_mm, 2), round(pose.y_mm, 2), round(pose.z_mm, 2)]
+        if self_clearance_mm(rv, dh, q, tool) < self_limit:
+            return None, pose, f"그리퍼가 로봇 몸에 닿을 수 있습니다: X {pose.x_mm:.0f}, Y {pose.y_mm:.0f}, Z {pose.z_mm:.0f} mm", [], [round(pose.x_mm, 2), round(pose.y_mm, 2), round(pose.z_mm, 2)]
         return q, pose, "", [], None
 
     joints_seq: list[list[float]] = [np.round(q0, 3).tolist()]
@@ -1294,6 +1345,101 @@ def _obs_labels(ids: list[str], obstacles: list[dict]) -> str:
     return ", ".join(by_id.get(oid, oid) for oid in ids)
 
 
+def _lean_pose(rv, rio, pose, lean_deg: float, heading_deg: float = 0.0):
+    if lean_deg <= 0.0:
+        return pose
+    heading = math.atan2(pose.y_mm, pose.x_mm) + math.radians(heading_deg)
+    axis = np.cross((0.0, 0.0, -1.0), (math.cos(heading), math.sin(heading), 0.0))
+    mat = rv.pose_matrix(rv.pose6(pose))
+    mat[:3, :3] = rv.turn_matrix(axis * math.radians(lean_deg)) @ mat[:3, :3]
+    return rio.Pose(pose.x_mm, pose.y_mm, pose.z_mm, tuple(float(v) for v in rv.matrix_pose(mat)[3:6]))
+
+
+def _lean_min_z(limits, tool_r: float, protrude: float, lean_deg: float) -> float:
+    z_min = max(float(limits.z_min_mm), float(limits.workspace_mm[2][0]))
+    return z_min + tool_r * math.sin(math.radians(lean_deg)) + protrude + SAFETY_MARGIN_MM
+
+
+def _around_base_poses(rio, limits, start_pose, end_pose, z_mm: float) -> list:
+    a0 = math.atan2(start_pose.y_mm, start_pose.x_mm)
+    turn = (math.atan2(end_pose.y_mm, end_pose.x_mm) - a0 + math.pi) % (2.0 * math.pi) - math.pi
+    count = max(2, int(math.ceil(abs(math.degrees(turn)) / 20.0)))
+    (x_lo, x_hi), (y_lo, y_hi), _ = limits.workspace_mm
+    poses = []
+    for i in range(count + 1):
+        angle = a0 + turn * i / count
+        x, y = BASE_ROUTE_RADIUS_MM * math.cos(angle), BASE_ROUTE_RADIUS_MM * math.sin(angle)
+        poses.append(rio.Pose(max(x_lo, min(x_hi, x)), max(y_lo, min(y_hi, y)), z_mm, end_pose.rotation_deg))
+    return poses
+
+
+def _tool_poses_clear(rv, limits, poses, obstacles, tool, margin_mm: float = SAFETY_MARGIN_MM) -> bool:
+    length = float(limits.tool_offset_mm)
+    min_tilt = math.cos(math.radians(WRIST_CAMERA_CHECK_TILT_DEG))
+    for pose in poses:
+        mat = rv.pose_matrix(rv.pose6(pose))
+        axis = mat[:3, 2]
+        flange = mat[:3, 3] - axis * length
+        parts = list(tool)
+        if float(axis[2]) > -min_tilt:
+            parts.append(WRIST_CAMERA_ENVELOPE_MM)
+        for obs in obstacles:
+            if any(_tool_cylinder_hits_obstacle(flange + axis * a, flange + axis * b, r, obs, margin_mm) for a, b, r in parts):
+                return False
+    return True
+
+
+def _between_poses(rv, rio, poses, step_mm: float = 30.0) -> list:
+    out = []
+    for p0, p1 in zip(poses, poses[1:]):
+        start, end = rv.pose_matrix(rv.pose6(p0)), rv.pose_matrix(rv.pose6(p1))
+        delta = end[:3, 3] - start[:3, 3]
+        turn = rv.turn_vector(end[:3, :3] @ start[:3, :3].T)
+        count = max(1, int(math.ceil(float(np.linalg.norm(delta)) / step_mm)))
+        out.extend(_interp_sample_pose(rv, rio, start, start[:3, 3], delta, turn, i / count)[1] for i in range(1, count))
+    return out
+
+
+def _free_wrist_candidate(dh, to_flange, limits, start_pose, end_pose, start_joints, obstacles, routes, *, gripper, held_obj, ignore_ids, tool_r, protrude, max_cost=math.inf, only_lean=None):
+    rv, rio = _robot_view_and_io()
+    z_hi = float(limits.workspace_mm[2][1])
+    best = None
+    active = [o for o in obstacles if o.get("enabled", True) and o["id"] not in ignore_ids]
+    tool = _tool_cylinders(gripper, limits, held_obj)
+    if not _tool_poses_clear(rv, limits, [end_pose], active, tool):
+        return None
+    if only_lean is not None:
+        leans = [only_lean]
+    else:
+        leans = [(0.0, 0.0)] + [(lean, heading) for lean in WRIST_LEAN_DEG for heading in WRIST_LEAN_HEADINGS_DEG]
+    for lean, heading in leans:
+        if best is not None and lean > best[0]:
+            break
+        z_need = _lean_min_z(limits, tool_r, protrude, lean) if lean > 0.0 else 0.0
+        for route in routes:
+            middle = [
+                _lean_pose(rv, rio, rio.Pose(p.x_mm, p.y_mm, min(z_hi, max(p.z_mm, z_need)), p.rotation_deg), lean, heading)
+                for p in route
+            ]
+            if any(p.z_mm < z_need for p in middle):
+                continue
+            poses = [start_pose, *middle, end_pose]
+            planned = sum(math.dist((a.x_mm, a.y_mm, a.z_mm), (b.x_mm, b.y_mm, b.z_mm)) for a, b in zip(poses, poses[1:]))
+            cost = planned + 2.0 * lean * WRIST_LEAN_COST_MM_PER_DEG
+            if cost >= max_cost or (best is not None and cost >= best[1][0]):
+                continue
+            if not _tool_poses_clear(rv, limits, middle, active, tool) or not _tool_poses_clear(rv, limits, _between_poses(rv, rio, poses), active, tool):
+                continue
+            ok, length, j_seq, end_q, _fail = _validate_polyline(
+                dh, to_flange, limits, poses, start_joints, obstacles,
+                gripper=gripper, held_obj=held_obj, ignore_ids=ignore_ids,
+            )
+            if ok and end_q is not None:
+                label = f"손목을 {lean:.0f}° 기울여 우회" if lean > 0.0 else "로봇 받침을 돌아가는 경로"
+                best = (lean, (cost, len(poses), "free_wrist", f"{label} ({len(poses)}점)", poses, j_seq, end_q))
+    return None if best is None else best[1]
+
+
 def plan_transit(
     dh: np.ndarray,
     to_flange: np.ndarray,
@@ -1307,6 +1453,7 @@ def plan_transit(
     held_obj: dict | None = None,
     ignore_ids: set[str] | frozenset[str] = frozenset(),
     table_z_mm: float = 0.0,
+    only_lean: tuple[float, float] | None = None,
 ) -> dict:
     """직선 이동을 검사하고, 장애물 충돌 시 상단 통과 -> 2D XY A* -> 3D 다층 A* 순으로 우회 경로를 찾는다."""
     _rv, rio = _robot_view_and_io()
@@ -1344,6 +1491,33 @@ def plan_transit(
     hit_ids = list(direct_chk["colliding_ids"])
     hit_pt = direct_chk["collision_point"]
     if not hit_ids:
+        _len, gripper_r, held_r, _grip_d, protrude = _gripper_volumes(gripper, limits, held_obj)
+        z_route = min(z_hi, max(z_min, start_pose.z_mm, end_pose.z_mm))
+        free = _free_wrist_candidate(
+            dh, to_flange, limits, start_pose, end_pose, start_joints, obstacles,
+            [
+                _around_base_poses(rio, limits, start_pose, end_pose, z_route),
+                [rio.Pose(p.x_mm, p.y_mm, p.z_mm, end_pose.rotation_deg) for p in (start_pose, end_pose)],
+            ],
+            gripper=gripper, held_obj=held_obj, ignore_ids=ignore_ids,
+            tool_r=max(gripper_r, held_r), protrude=protrude, only_lean=only_lean,
+        )
+        if free is not None:
+            _length, _count, detour_type, detour_summary, safe_poses, j_seq, end_q = free
+            return {
+                "status": "detour_proposed",
+                "collision": False,
+                "colliding_obstacles": [],
+                "collision_point": None,
+                "warning": "",
+                "detour_summary": detour_summary,
+                "detour_type": detour_type,
+                "direct_waypoints": [start_pose, end_pose],
+                "safe_waypoints": safe_poses,
+                "joints_seq": j_seq,
+                "end_joints": end_q,
+                "reason": "",
+            }
         return {
             "status": "blocked",
             "collision": False,
@@ -1370,6 +1544,7 @@ def plan_transit(
 
     candidates: list[tuple[float, int, str, str, list, list[list[float]], list[float]]] = []
     last_reason = direct_chk["reason"]
+    routes: list[list] = []
 
     # 후보 A: 상단 통과(Over-the-top)
     hit_tops = [
@@ -1387,6 +1562,7 @@ def plan_transit(
                 rio.Pose(end_pose.x_mm, end_pose.y_mm, z_over, rot),
                 end_pose,
             ])
+            routes.append([rio.Pose(p.x_mm, p.y_mm, z_over, rot) for p in (start_pose, end_pose)])
             ok, length, j_seq, end_q, fail = _validate_polyline(
                 dh, to_flange, limits, over_poses, start_joints, obstacles,
                 gripper=gripper, held_obj=held_obj, ignore_ids=ignore_ids,
@@ -1426,6 +1602,7 @@ def plan_transit(
             + [rio.Pose(x, y, z_cruise, rot) for x, y in simp_xy]
             + [end_pose]
         )
+        routes.append(xy_poses[1:-1])
         ok, length, j_seq, end_q, fail = _validate_polyline(
             dh, to_flange, limits, xy_poses, start_joints, obstacles,
             gripper=gripper, held_obj=held_obj, ignore_ids=ignore_ids,
@@ -1476,6 +1653,7 @@ def plan_transit(
                 + [rio.Pose(x, y, z, rot) for x, y, z in simp_xyz[1:-1]]
                 + [end_pose]
             )
+            routes.append(poses_3d[1:-1])
             ok, length, j_seq, end_q, fail = _validate_polyline(
                 dh, to_flange, limits, poses_3d, start_joints, obstacles,
                 gripper=gripper, held_obj=held_obj, ignore_ids=ignore_ids,
@@ -1488,6 +1666,21 @@ def plan_transit(
                 ))
             elif fail is not None:
                 last_reason = fail["reason"]
+
+    straight = [
+        rio.Pose(*(a + (b - a) * frac for a, b in zip(
+            (start_pose.x_mm, start_pose.y_mm, start_pose.z_mm), (end_pose.x_mm, end_pose.y_mm, end_pose.z_mm),
+        )), end_pose.rotation_deg)
+        for frac in (0.25, 0.75)
+    ]
+    free = _free_wrist_candidate(
+        dh, to_flange, limits, start_pose, end_pose, start_joints, obstacles,
+        [straight, *(route for route in routes if route)],
+        gripper=gripper, held_obj=held_obj, ignore_ids=ignore_ids, tool_r=tool_r, protrude=protrude,
+        max_cost=min((item[0] for item in candidates), default=math.inf), only_lean=only_lean,
+    )
+    if free is not None:
+        candidates.append(free)
 
     if not candidates:
         return {
@@ -1669,6 +1862,8 @@ def _blocked_response(
 
 
 def _check_landing_footprint(obj: dict, place_x: float, place_y: float, landing_obs: dict) -> str:
+    if landing_obs.get("model"):
+        return f"STEP 물체 '{landing_obs.get('label') or landing_obs['id']}' 위에는 놓을 수 없습니다. 윗면이 평평한지 앱이 알 수 없습니다."
     raw_long = float(obj.get("long_mm", obj.get("size_mm", 40.0)))
     raw_short = float(obj.get("short_mm", raw_long))
     obj_long, obj_short = max(raw_long, raw_short), min(raw_long, raw_short)
@@ -2146,13 +2341,30 @@ def _plan_move_step(
     has_detour = False
     cur_q = list(current_joints)
 
-    for idx_seg, (p0, p1) in enumerate(zip(chain, chain[1:])):
+    for idx_seg in range(len(chain) - 1):
+        p0, p1 = chain[idx_seg], chain[idx_seg + 1]
         is_last = idx_seg == len(chain) - 2
         lbl = dest_label if is_last else f"경유점 {idx_seg + 1}"
         tr = plan_transit(
             dh, to_flange, limits, p0, p1, cur_q, active_obs,
             gripper=gripper, held_obj=held_obj, table_z_mm=table_z_mm,
         )
+        if tr["status"] == "blocked" and action != "home" and not (is_last and grip_act):
+            _length, gripper_r, held_r, _grip_d, protrude = _gripper_volumes(gripper, limits, held_obj)
+            for lean, heading in [(a, b) for a in WRIST_LEAN_DEG for b in WRIST_LEAN_HEADINGS_DEG]:
+                if p1.z_mm < _lean_min_z(limits, max(gripper_r, held_r), protrude, lean):
+                    break
+                leaned = _lean_pose(rv, rio, p1, lean, heading)
+                if not _tool_poses_clear(rv, limits, [leaned], active_obs, _tool_cylinders(gripper, limits, held_obj)):
+                    continue
+                retry = plan_transit(
+                    dh, to_flange, limits, p0, leaned, cur_q, active_obs,
+                    gripper=gripper, held_obj=held_obj, table_z_mm=table_z_mm, only_lean=(lean, heading),
+                )
+                if retry["status"] != "blocked":
+                    tr = retry
+                    p1 = chain[idx_seg + 1] = leaned
+                    break
         if tr["status"] == "blocked":
             return {"ok": False, "reason": tr["reason"], "colliding_obstacles": tr["colliding_obstacles"], "collision_point": tr["collision_point"], "warning": tr["warning"], "object_id": None}, None, None
         for oid in tr["colliding_obstacles"]:
@@ -2186,7 +2398,7 @@ def _plan_move_step(
         "action": action,
         "object_id": None,
         "status": step_status,
-        "collision": has_detour,
+        "collision": bool(colliding_obs),
         "colliding_obstacles": colliding_obs,
         "collision_point": collision_pt,
         "warning": " / ".join(dict.fromkeys(warnings)),
@@ -2197,7 +2409,7 @@ def _plan_move_step(
         "path_joints": path_joints,
         "reason": "",
     }
-    return step_out, target_pose, cur_q
+    return step_out, chain[-1], cur_q
 
 
 class PlanVault:
@@ -2670,6 +2882,8 @@ def compute_ik_reach_map(
     xs = [0.5 * ((x_min + c * step) + min(x_max, x_min + (c + 1) * step)) for c in range(cols)]
     ys = [0.5 * ((y_min + r * step) + min(y_max, y_min + (r + 1) * step)) for r in range(rows)]
 
+    tool = _tool_cylinders(pe.gripper_shape(Path(root), not limits.practice, limits)[0], limits)
+
     rot_mat = rv.rotation(*rot)
     flange_rot_offset = rot_mat @ to_flange[:3, 3]
     flange_r = rot_mat @ to_flange[:3, :3]
@@ -2722,6 +2936,8 @@ def compute_ik_reach_map(
                 continue
             qf = solve_at(xs[c], ys[r], z_floor, qm)
             if qf is None:
+                continue
+            if min(self_clearance_mm(rv, dh, q, tool) for q in (qt, qm, qf)) < SAFETY_MARGIN_MM:
                 continue
             reachable[r * cols + c] = 1
 

@@ -4,7 +4,10 @@ import test from "node:test";
 import * as sceneHelpers from "../app/twin/scene_helpers.js";
 import {
   canDeleteSelectedObstacleOnKey,
+  canDeleteViaPointOnKey,
   clampObstacleNumericPatch,
+  findFreeFloorSpot,
+  cameraRangeEnds,
   classifyDraftPlanAlert,
   computeHeldCenterZ,
   computeObjectZBase,
@@ -17,6 +20,7 @@ import {
   snapAndClampPoint3D,
   snapValueToGrid,
   stepJointsLerp,
+  verticalDragDeltaMm,
 } from "../app/twin/scene_helpers.js";
 import { extractEditableViaPoints } from "../app/twin/operator_ui.js";
 
@@ -536,6 +540,24 @@ test("canDeleteSelectedObstacleOnKey protects inputs, dialogs, and auto obstacle
   assert.equal(canDeleteSelectedObstacleOnKey({ key: "Delete", activeTag: "BODY", isComposing: true, selectedObstacle: manual }), false);
 });
 
+test("vertical drag maps upward mouse movement to positive height", () => {
+  assert.equal(verticalDragDeltaMm(-50, 1, 1), 50);
+  assert.ok(verticalDragDeltaMm(20, 1, 0.8) < 0);
+  assert.ok(Number.isFinite(verticalDragDeltaMm(-50, 1, 0)));
+});
+
+test("canDeleteViaPointOnKey deletes with Delete, Backspace, or Escape only when editing waypoints", () => {
+  const base = { activeTag: "BODY", toolMode: "via_point", viaCount: 2 };
+  for (const key of ["Delete", "Backspace", "Escape"]) assert.equal(canDeleteViaPointOnKey({ ...base, key }), true);
+  assert.equal(canDeleteViaPointOnKey({ ...base, key: "Enter" }), false);
+  for (const blocked of [
+    { viaCount: 0 }, { activeTag: "INPUT" }, { hasOpenDialog: true }, { operatorHidden: true }, { hasModifier: true },
+    { isComposing: true }, { isRepeat: true }, { isDragging: true }, { isRunning: true }, { toolMode: "pick_place" },
+  ]) assert.equal(canDeleteViaPointOnKey({ ...base, key: "Escape", ...blocked }), false);
+  assert.equal(canDeleteViaPointOnKey({ ...base, key: "Delete", toolMode: "edit" }), true);
+  assert.equal(canDeleteViaPointOnKey({ ...base, key: "Delete", toolMode: "edit", selectedObstacle: { id: "m1" } }), false);
+});
+
 test("resolveGoDispatch does not fall through from auto_remaining without destination to hidden macroSteps", () => {
   const res = resolveGoDispatch({
     loopMode: "auto_remaining",
@@ -640,4 +662,22 @@ test("resolveJogResponseState preserves real-mode target and hoists blocked coll
   assert.deepEqual(blocked.plan.colliding_obstacles, ["obs_1"]);
   assert.equal(blocked.statusLabel, "충돌 차단");
   assert.equal(blocked.shouldShowDraft, true);
+});
+
+test("a STEP object keeps its size and starts on free floor", () => {
+  const ws = [[0, 510], [-510, 0], [15, 320]];
+  const step = { kind: "box", model: "0123456789abcdef", width_x_mm: 145.81, width_y_mm: 12.34, height_mm: 146.27, yaw_deg: 0 };
+  const other = { x_mm: 255, y_mm: -255, width_x_mm: 60, width_y_mm: 90 };
+  const spot = findFreeFloorSpot(step, [other], ws);
+  assert.deepEqual([spot.width_x_mm, spot.width_y_mm, spot.height_mm], [145.81, 12.34, 146.27]);
+  assert.ok(Math.hypot(spot.x_mm - 255, spot.y_mm + 255) >= Math.hypot(145.81, 12.34) / 2 + Math.hypot(60, 90) / 2);
+  assert.equal(resolveActiveZTargetInfo({ toolMode: "edit", selectedObstacleId: "s", obstacles: [{ ...step, id: "s", source: "manual" }] }), null);
+});
+
+test("the camera range meets the floor and is cut off when it looks past it", () => {
+  const down = cameraRangeEnds([100, -200, 500], [[0.5, 0, -1], [0, 0.4, -1]], 0);
+  assert.deepEqual(down, { points: [[350, -200, 0], [100, 0, 0]], onFloor: true });
+  const level = cameraRangeEnds([0, 0, 500], [[1, 0, 0], [0, 0, -1]], 0);
+  assert.equal(level.onFloor, false);
+  assert.deepEqual(level.points, [[1500, 0, 500], [0, 0, 0]]);
 });

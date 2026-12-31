@@ -11,6 +11,7 @@ import {
   computeHeldCenterZ,
   computeIkOverlayCellRect,
   computeIkOverlayMetrics,
+  cameraRangeEnds,
   computeObjectZBase,
   computeSegmentArrowSpecs,
   createJogAnimController,
@@ -28,12 +29,13 @@ const COLORS = {
   robot: "#3c4a55",
   tool: "#0f6c80",
   camera: "#6b3fa0",
+  cameraBody: "#1f2023",
   path: "#0f6c80",
   safePath: "#16a34a",
   blockedPath: "#dc2626",
   ws: "#8a98a3",
   jaw: "#26262b",
-  body: "#8f99a1",
+  body: "#2b2c30",
   guide: "#1a73d9",
   bad: "#b3261e",
   obsAuto: "#64748b",
@@ -122,12 +124,17 @@ let photoMesh = null;
 let cut = null;
 let seen = [];
 let tool = null;
+const ROBOT_ORANGE = "#ee5f0f";
+const ROBOT_GRAY = "#45413c";
+const ROBOT_LINK_COLORS = [ROBOT_GRAY, ROBOT_GRAY, ROBOT_GRAY, ROBOT_ORANGE, ROBOT_ORANGE, ROBOT_ORANGE, "#aeb4ba"];
+const ROBOT_CAP_RING = { link: 2, x_mm: [0, 201], z_mm: 210.8, inner_mm: 22, outer_mm: 28 };
 const CAMERA_BODY_MM = { width: 145, thickness: 51, height: 85 };
 let gripper = null;
 let wristCam = null;
 let heldById = new Map();  // object.id -> { mesh, text, badge, at, yaw, up, height, homeInv }
 let objectMeshes = [];
 let obstacleMeshes = [];
+const stepModels = new Map();
 let obstacleVisuals = new Map();  // obs.id -> { mesh, edge, warnBox }
 let viaPointMeshes = [];
 let directTargetMesh = null;
@@ -167,6 +174,8 @@ const PRECISION_GRID_MM = 5;
 const PRECISION_GRID_MAJOR_MM = 50;
 let precisionGridEnabled = false;
 let ikReachVisible = true;
+let cameraRangeVisible = true;
+let cameraRangeGroup = null;
 let isRunning = false;
 const jogAnimCtrl = createJogAnimController();
 
@@ -423,6 +432,27 @@ function linkFrames(dh, q) {
   return frames;
 }
 
+const TABLE_THICKNESS_MM = 40;
+
+function buildTable(d, z0) {
+  const x = d.table?.x_mm || [d.box[0][0], d.box[0][1]];
+  const y = d.table?.y_mm || [d.box[1][0], d.box[1][1]];
+  const w = x[1] - x[0];
+  const h = y[1] - y[0];
+  const cx = (x[0] + x[1]) / 2;
+  const cy = (y[0] + y[1]) / 2;
+  const slab = new THREE.Mesh(new THREE.BoxGeometry(w, h, TABLE_THICKNESS_MM), mat("#e1e7eb", { roughness: 0.95 }));
+  slab.position.set(cx, cy, z0 - TABLE_THICKNESS_MM / 2 - 0.8);
+  const edge = new THREE.LineSegments(new THREE.EdgesGeometry(slab.geometry), new THREE.LineBasicMaterial({ color: "#6b7a85" }));
+  edge.position.copy(slab.position);
+  const points = [];
+  for (let gx = Math.ceil(x[0] / 100) * 100; gx <= x[1]; gx += 100) points.push(new THREE.Vector3(gx, y[0], z0), new THREE.Vector3(gx, y[1], z0));
+  for (let gy = Math.ceil(y[0] / 100) * 100; gy <= y[1]; gy += 100) points.push(new THREE.Vector3(x[0], gy, z0), new THREE.Vector3(x[1], gy, z0));
+  const grid = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(points), new THREE.LineBasicMaterial({ color: "#c3cdd4" }));
+  worldGroup.add(slab, edge, grid);
+  if (d.table) worldGroup.add(label(`작업대 ${Math.round(w)} × ${Math.round(h)} mm`, new THREE.Vector3(x[1] - 110, y[0], z0 + 14), COLORS.ws, 13));
+}
+
 function buildWorkspace(d, z0) {
   const [x, y, z] = d.box;
   const corners = [[x[0], y[0]], [x[1], y[0]], [x[1], y[1]], [x[0], y[1]], [x[0], y[0]]];
@@ -432,18 +462,7 @@ function buildWorkspace(d, z0) {
     worldGroup.add(line([new THREE.Vector3(a, b, z[0]), new THREE.Vector3(a, b, z[1])], COLORS.ws, true));
   });
   worldGroup.add(label("작업 범위", new THREE.Vector3(x[1], y[1], z[1] + 28), COLORS.ws, 13));
-  const span = Math.max(x[1] - x[0], y[1] - y[0], Math.abs(x[1]), Math.abs(y[0]), 400) * 2.4;
-  const grid = new THREE.GridHelper(span, Math.max(8, Math.round(span / 100)), "#b9c4cb", "#dde3e7");
-  grid.rotation.x = Math.PI / 2;
-  grid.position.set((x[0] + x[1]) * 0.5 - 120, (y[0] + y[1]) * 0.5, z0);
-  worldGroup.add(grid);
-  // 옅은 작업대 바닥판 (레이캐스트 시 시각적 깊이감 제공)
-  const plate = new THREE.Mesh(
-    new THREE.PlaneGeometry(span, span),
-    new THREE.MeshStandardMaterial({ color: "#e8eef2", roughness: 0.95, metalness: 0.0, side: THREE.DoubleSide }),
-  );
-  plate.position.set((x[0] + x[1]) * 0.5 - 120, (y[0] + y[1]) * 0.5, z0 - 0.8);
-  worldGroup.add(plate);
+  buildTable(d, z0);
   worldGroup.add(new THREE.AxesHelper(180), label("로봇 베이스 (0, 0, 0)", new THREE.Vector3(0, -110, 75), COLORS.robot, 13));
 }
 
@@ -623,14 +642,19 @@ async function loadModel() {
     return null;
   }
   if (!reply || !reply.ok) return null;
-  const links = reply.links.map((l) => {
+  const links = reply.links.map((l, i) => {
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute(l.v, 3));
     g.setIndex(l.f);
     g.computeVertexNormals();
-    const m = new THREE.Mesh(g, mat("#cfd5db", { metalness: 0.16, roughness: 0.52 }));
+    const m = new THREE.Mesh(g, mat(ROBOT_LINK_COLORS[i], { metalness: 0.05, roughness: 0.5 }));
     m.matrixAutoUpdate = false;
     return m;
+  });
+  ROBOT_CAP_RING.x_mm.forEach((x) => {
+    const ring = new THREE.Mesh(new THREE.RingGeometry(ROBOT_CAP_RING.inner_mm, ROBOT_CAP_RING.outer_mm, 40), mat(ROBOT_ORANGE));
+    ring.position.set(x, 0, ROBOT_CAP_RING.z_mm);
+    links[ROBOT_CAP_RING.link].add(ring);
   });
   robotLinksGroup.add(...links);
   model = { dh: reply.dh, links };
@@ -732,6 +756,7 @@ function alignWristCamera(matrix, lens, right, flange) {
 
 function buildCamera(d, z0, buildStamp) {
   wristCam = null;
+  cameraRangeGroup = null;
   seen = [];
   photoMesh = null;
   cut = null;
@@ -751,18 +776,36 @@ function buildCamera(d, z0, buildStamp) {
     return p.clone().addScaledVector(r, onTable ? (z0 - p.z) / r.z : 400);
   };
   const c = seen = corners.map(([a, b]) => hit(a, b));
-  c.forEach((q) => worldGroup.add(line([p, q], COLORS.camera, false, { opacity: 0.45 })));
-  worldGroup.add(line([...c, c[0]], COLORS.camera), label("찍힌 범위", c[3].clone().add(new THREE.Vector3(0, 0, 12)), COLORS.camera, 12));
+  cameraRangeGroup = new THREE.Group();
+  cameraRangeGroup.visible = cameraRangeVisible;
+  const range = {
+    sides: c.map((q) => line([p, q], COLORS.camera, false, { opacity: 0.45 })),
+    rim: line([...c, c[0]], COLORS.camera),
+    text: label("촬영 범위", c[3].clone().add(new THREE.Vector3(0, 0, 12)), COLORS.camera, 12),
+    floorZ: z0,
+  };
+  cameraRangeGroup.add(...range.sides, range.rim, range.text);
+  worldGroup.add(cameraRangeGroup);
   if (onTable && d.photo) addPhoto(d.photo, hit, d.photo_fill, d.frame_id, buildStamp);
-  const body = new THREE.Mesh(new THREE.BoxGeometry(CAMERA_BODY_MM.width, CAMERA_BODY_MM.thickness, CAMERA_BODY_MM.height), mat(COLORS.camera));
+  const body = new THREE.Mesh(new THREE.BoxGeometry(CAMERA_BODY_MM.width, CAMERA_BODY_MM.thickness, CAMERA_BODY_MM.height), mat(COLORS.cameraBody, { roughness: 0.55 }));
   body.matrixAutoUpdate = false;
   body.matrix.makeBasis(right, down, look).setPosition(p.clone().addScaledVector(look, -CAMERA_BODY_MM.height / 2));
   const text = label(cam.on_wrist ? "카메라 (손목)" : "카메라 (고정)", p.clone().add(new THREE.Vector3(0, 0, CAMERA_BODY_MM.height + 28)), COLORS.camera, 13);
   if (cam.on_wrist && model && d.home_joints) {
     robotAttachGroup.add(body, text);
     const frames = linkFrames(model.dh, d.home_joints);
-    alignWristCamera(body.matrix, p, right, frames[6]);
-    wristCam = { body, text, local: frames[5].clone().invert().multiply(body.matrix) };
+    alignWristCamera(body.matrix, p, right, frames[5].clone().copyPosition(frames[6]));
+    const inverse = frames[5].clone().invert();
+    wristCam = {
+      body,
+      text,
+      local: inverse.clone().multiply(body.matrix),
+      range: {
+        ...range,
+        lens: p.clone().applyMatrix4(inverse),
+        rays: corners.map(([a, b]) => ray(a, b).applyMatrix3(new THREE.Matrix3().setFromMatrix4(inverse))),
+      },
+    };
   } else {
     worldGroup.add(body, text);
   }
@@ -840,6 +883,22 @@ function placeTool(pose, what) {
   tool.userData.what = what;
 }
 
+function moveCameraRange(range, frame) {
+  const turn = new THREE.Matrix3().setFromMatrix4(frame);
+  const lens = range.lens.clone().applyMatrix4(frame).toArray();
+  const rays = range.rays.map((r) => r.clone().applyMatrix3(turn).toArray());
+  const { points, onFloor } = cameraRangeEnds(lens, rays, range.floorZ);
+  const write = (l, list) => {
+    list.forEach((point, i) => l.geometry.attributes.position.setXYZ(i, ...point));
+    l.geometry.attributes.position.needsUpdate = true;
+    l.geometry.computeBoundingSphere();
+  };
+  range.sides.forEach((l, i) => write(l, [lens, points[i]]));
+  write(range.rim, [...points, points[0]]);
+  range.text.visible = onFloor;
+  range.text.position.set(points[3][0], points[3][1], points[3][2] + 12);
+}
+
 function setJoints(q, what) {
   if (!model || !Array.isArray(q) || q.length < 6) return;
   liveDisplayJoints = q.slice(0, 6).map(Number);
@@ -857,6 +916,7 @@ function setJoints(q, what) {
     wristCam.body.matrix.multiplyMatrices(frames[5], wristCam.local);
     wristCam.body.matrixWorldNeedsUpdate = true;
     wristCam.text.position.setFromMatrixPosition(wristCam.body.matrix).z += 74;
+    moveCameraRange(wristCam.range, frames[5]);
   }
   tipFrame.copy(end);
   const p = new THREE.Vector3().setFromMatrixPosition(end);
@@ -959,6 +1019,27 @@ function buildObjects() {
   });
 }
 
+function requestStepModel(id) {
+  if (stepModels.has(id)) return;
+  stepModels.set(id, null);
+  fetch(`/api/twin/step_model?id=${encodeURIComponent(id)}`)
+    .then((r) => r.json())
+    .then((reply) => {
+      if (!reply.ok) throw new Error(reply.reason);
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute("position", new THREE.Float32BufferAttribute(reply.v, 3));
+      geom.setIndex(reply.f);
+      geom.computeVertexNormals();
+      stepModels.set(id, { geom, edges: new THREE.EdgesGeometry(geom, 30) });
+      buildObstacles();
+      render();
+    })
+    .catch((error) => {
+      stepModels.delete(id);
+      showNotice("fail", error.message || "STEP 물체의 모양을 불러오지 못했습니다.");
+    });
+}
+
 function buildObstacles() {
   disposeGroup(obstaclesGroup);
   obstacleMeshes = [];
@@ -977,7 +1058,11 @@ function buildObstacles() {
     const zb = Number(obs.z_base_mm ?? floorZ);
     const yawRad = ((Number(obs.yaw_deg || 0)) * Math.PI) / 180;
 
-    const geom = isCyl
+    if (obs.model) requestStepModel(obs.model);
+    const stepModel = obs.model ? stepModels.get(obs.model) : null;
+    const geom = stepModel
+      ? stepModel.geom.clone().translate(0, 0, -h * 0.5)
+      : isCyl
       ? new THREE.CylinderGeometry(wx * 0.5, wx * 0.5, h, 32).rotateX(Math.PI / 2)
       : new THREE.BoxGeometry(wx, wy, h);
 
@@ -1003,11 +1088,21 @@ function buildObstacles() {
     m.userData.obstacle = obs;
     m.updateMatrixWorld();
     obstaclesGroup.add(m);
-    if (isEnabled) obstacleMeshes.push(m);
+    if (isEnabled && stepModel) {
+      const grab = new THREE.Mesh(
+        new THREE.BoxGeometry(Number(obs.width_x_mm), Number(obs.width_y_mm), h),
+        new THREE.MeshBasicMaterial({ visible: false }),
+      );
+      grab.userData.obstacle = obs;
+      m.add(grab);
+      obstacleMeshes.push(grab);
+    } else if (isEnabled) {
+      obstacleMeshes.push(m);
+    }
 
     const edgeColor = isColliding ? COLORS.blockedPath : isAuto ? COLORS.obsAutoEdge : COLORS.obsEdge;
     const edge = new THREE.LineSegments(
-      new THREE.EdgesGeometry(geom),
+      stepModel ? stepModel.edges.clone().translate(0, 0, -h * 0.5) : new THREE.EdgesGeometry(geom),
       new THREE.LineBasicMaterial({ color: edgeColor, transparent: !isEnabled, opacity: isEnabled ? 0.95 : 0.35 }),
     );
     edge.position.copy(m.position);
@@ -1698,6 +1793,7 @@ function aim(d, z0) {
   add(0, 0, z0);
   add(x[0], y[0], z0);
   add(x[1], y[1], z[1]);
+  if (d.table) d.table.x_mm.forEach((a) => d.table.y_mm.forEach((b) => add(a, b, z0)));
   if (d.camera) add(...d.camera.position);
   seen.forEach((q) => fit.expandByPoint(q));
   const qBase = d.current_joints || d.home_joints;
@@ -1725,7 +1821,9 @@ function setViewTop() {
   if (!data) return;
   legacyPathGroup.visible = true;
   nearOnlyGroup.visible = false;
-  const [x, y, z] = data.box;
+  const z = data.box[2];
+  const x = data.table?.x_mm || data.box[0];
+  const y = data.table?.y_mm || data.box[1];
   const cx = (x[0] + x[1]) * 0.5;
   const cy = (y[0] + y[1]) * 0.5;
   const span = Math.max(x[1] - x[0], y[1] - y[0], 450);
@@ -2337,6 +2435,16 @@ function isIkReachVisible() {
   return ikReachVisible;
 }
 
+function setCameraRangeVisible(enabled) {
+  cameraRangeVisible = Boolean(enabled);
+  if (cameraRangeGroup) cameraRangeGroup.visible = cameraRangeVisible;
+  render();
+}
+
+function isCameraRangeVisible() {
+  return cameraRangeVisible;
+}
+
 function getCurrentPoseSnapshot() {
   if (!data) return null;
   return {
@@ -2443,6 +2551,8 @@ export const twinScene = {
   setDirectTargetMarker,
   setSavedPlaces,
   setViaPoints,
+  getSelectedViaIndex: () => (viaPoints[selectedViaIndex] ? selectedViaIndex : viaPoints.length - 1),
+  isDragging: () => gizmo.isDragging(),
   setDraftPlan,
   clearDraftPlan,
   setLiveRobotState,
@@ -2451,6 +2561,8 @@ export const twinScene = {
   isPrecisionGridEnabled,
   setIkReachVisible,
   isIkReachVisible,
+  setCameraRangeVisible,
+  isCameraRangeVisible,
   animateJogJoints,
   getCurrentPoseSnapshot,
   setViewAll,

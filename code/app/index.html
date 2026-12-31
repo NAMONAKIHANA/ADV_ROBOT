@@ -19,6 +19,7 @@
     <symbol id="i-box" viewBox="0 0 20 20"><path d="M10 2.5L17 6.5v7L10 17.5 3 13.5v-7z"/><path d="M3 6.5l7 4 7-4M10 10.5v7"/></symbol>
     <symbol id="i-cyl" viewBox="0 0 20 20"><ellipse cx="10" cy="5.2" rx="5.8" ry="2.6"/><path d="M4.2 5.2v9.6c0 1.4 2.6 2.6 5.8 2.6s5.8-1.2 5.8-2.6V5.2"/></symbol>
     <symbol id="i-edit" viewBox="0 0 20 20"><path d="M4 3l4.5 13 2-4.8 4.8-2z"/></symbol>
+    <symbol id="i-range" viewBox="0 0 20 20"><path d="M10 3 2.5 13 10 17l7.5-4zM10 3v14"/></symbol>
     <symbol id="i-cam" viewBox="0 0 20 20"><path d="M2.5 7a2 2 0 0 1 2-2h2l1.2-1.8h4.6L13.5 5h2a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2z"/><circle cx="10" cy="10.8" r="3"/></symbol>
     <symbol id="i-home" viewBox="0 0 20 20"><path d="M3 9.5L10 3.2l7 6.3"/><path d="M5 8.5V17h10V8.5"/></symbol>
     <symbol id="i-reset" viewBox="0 0 20 20"><path d="M4 10a6 6 0 1 0 1.8-4.2L4 7.5"/><path d="M4 3.5v4h4"/></symbol>
@@ -72,6 +73,13 @@
         <figcaption>카메라 촬영</figcaption>
       </figure>
 
+      <div id="twin-add-menu" class="twin-add-menu" role="menu" aria-label="추가할 물체" hidden>
+        <button type="button" role="menuitem" class="tool-btn" data-add-kind="add_box"><svg class="ic"><use href="#i-box"/></svg><span>상자</span></button>
+        <button type="button" role="menuitem" class="tool-btn" data-add-kind="add_cylinder"><svg class="ic"><use href="#i-cyl"/></svg><span>원기둥</span></button>
+        <button type="button" role="menuitem" class="tool-btn" data-add-kind="step"><svg class="ic"><use href="#i-layers"/></svg><span>STEP 파일…</span></button>
+      </div>
+      <input type="file" id="twin-step-file" accept=".step,.stp" hidden>
+
       <div class="twin-top-bar">
         <div class="twin-toolbar-left" role="toolbar" aria-label="3D 작업 도구">
           <button type="button" class="tool-btn active" data-twin-tool="pick_place" aria-pressed="true" title="물체 클릭 후 놓을 위치를 클릭합니다">
@@ -80,15 +88,12 @@
           <button type="button" class="tool-btn" data-twin-tool="direct_move" aria-pressed="false" title="작업대 위 목표 위치를 직접 클릭합니다">
             <svg class="ic"><use href="#i-move"/></svg><span>직접 이동</span>
           </button>
-          <button type="button" class="tool-btn" data-twin-tool="via_point" aria-pressed="false" title="경로 중간 경유점을 추가하거나 조절합니다">
+          <button type="button" class="tool-btn" data-twin-tool="via_point" aria-pressed="false" title="경로 중간 경유점을 추가하거나 조절합니다. 선택한 경유점은 Delete 또는 Esc 키로 지웁니다">
             <svg class="ic"><use href="#i-via"/></svg><span>경유점</span>
           </button>
           <span class="tool-sep" aria-hidden="true"></span>
-          <button type="button" class="tool-btn" data-twin-tool="add_box" aria-pressed="false" title="바닥을 클릭·드래그해 상자 장애물을 추가합니다">
-            <svg class="ic"><use href="#i-box"/></svg><span>상자 추가</span>
-          </button>
-          <button type="button" class="tool-btn" data-twin-tool="add_cylinder" aria-pressed="false" title="바닥을 클릭·드래그해 원기둥 장애물을 추가합니다">
-            <svg class="ic"><use href="#i-cyl"/></svg><span>원기둥 추가</span>
+          <button type="button" id="twin-add-object" class="tool-btn" data-add-menu aria-haspopup="menu" aria-expanded="false" aria-controls="twin-add-menu" title="상자, 원기둥, STEP 파일 중에서 골라 장애물로 추가합니다">
+            <svg class="ic"><use href="#i-plus"/></svg><span>물체 추가</span>
           </button>
           <button type="button" class="tool-btn" data-twin-tool="edit" aria-pressed="false" title="장애물 본체를 드래그해 이동하거나 선택·삭제합니다">
             <svg class="ic"><use href="#i-edit"/></svg><span>선택 · 편집</span>
@@ -101,6 +106,9 @@
           </button>
           <button type="button" id="twin-ik-toggle" class="view-btn active" aria-pressed="true" title="바닥 IK 도달 불가 빨간 구역 표시를 켜거나 끕니다">
             <svg class="ic"><use href="#i-ik"/></svg><span>IK 한계</span>
+          </button>
+          <button type="button" id="twin-range-toggle" class="view-btn active" aria-pressed="true" title="카메라 촬영 범위(피라미드 선과 바닥 테두리)를 켜거나 끕니다">
+            <svg class="ic"><use href="#i-range"/></svg><span>촬영 범위</span>
           </button>
           <button type="button" id="twin-grid-toggle" class="view-btn" aria-pressed="false" title="5 mm 정밀 격자와 격자 교차점 스냅을 켜거나 끕니다">
             <svg class="ic"><use href="#i-grid"/></svg><span>격자</span>
@@ -132,7 +140,7 @@
 
       <div id="twin-ik-legend" class="twin-ik-legend" aria-hidden="true">
         <span class="ik-legend-swatch"></span>
-        <span>빨간 구역: IK 도달 불가</span>
+        <span>빨간 구역: 로봇이 갈 수 없는 곳</span>
       </div>
 
       <div id="twin-notice" class="notice twin-toast" role="status" hidden></div>
@@ -325,8 +333,8 @@
               </div>
 
               <div id="op-via-bar" class="op-via-bar" hidden>
-                <span id="op-via-count" class="op-via-count">경유점 0개</span>
-                <button type="button" id="op-via-clear" class="btn btn-quiet op-btn-xs">경유점 지우기</button>
+                <span id="op-via-count" class="op-via-count" title="선택한 경유점은 Delete 또는 Esc 키로 지웁니다">경유점 0개</span>
+                <button type="button" id="op-via-clear" class="btn btn-quiet op-btn-xs">모두 지우기</button>
               </div>
             </div>
           </div>
@@ -349,14 +357,13 @@
                   <div class="dim-field" id="obs-field-wy"><label for="obs-in-wy">세로 D</label><input id="obs-in-wy" type="number" step="5"></div>
                   <div class="dim-field" id="obs-field-yaw"><label for="obs-in-yaw">회전 °</label><input id="obs-in-yaw" type="number" step="5"></div>
                 </div>
-                <p class="obs-gesture-hint">3D 본체 드래그 이동 · 윗 화살표 높이 · 모서리 크기 조절</p>
+                <p id="obs-gesture-hint" class="obs-gesture-hint">3D 본체 드래그 이동 · 윗 화살표 높이 · 모서리 크기 조절</p>
               </div>
 
               <div id="op-obs-empty-sel" class="obs-empty-sel">
                 <p>3D에서 수동 장애물을 클릭하면 바로 드래그 이동·수치 편집·<code>Del</code> 삭제가 가능합니다.</p>
                 <div class="action-row">
-                  <button type="button" id="op-quick-add-box" class="btn btn-quiet op-btn-xs"><svg class="ic"><use href="#i-box"/></svg><span>상자 추가</span></button>
-                  <button type="button" id="op-quick-add-cyl" class="btn btn-quiet op-btn-xs"><svg class="ic"><use href="#i-cyl"/></svg><span>원기둥 추가</span></button>
+                  <button type="button" class="btn btn-quiet op-btn-xs" data-add-menu aria-haspopup="menu" aria-expanded="false" aria-controls="twin-add-menu"><svg class="ic"><use href="#i-plus"/></svg><span>물체 추가</span></button>
                 </div>
               </div>
             </div>
@@ -503,7 +510,7 @@
 
   <section id="view-engineer" role="tabpanel" aria-labelledby="tab-engineer" data-role-view="engineer" hidden>
     <div class="layout">
-      <aside class="checks" aria-labelledby="checks-title">
+      <aside class="checks" aria-labelledby="checks-title" hidden>
         <div class="checks-head">
           <h2 id="checks-title">준비 점검</h2>
           <button type="button" id="recheck" class="btn btn-quiet">다시 점검</button>
@@ -569,13 +576,12 @@
           </div>
         </section>
 
-        <section id="panel-grid" aria-labelledby="grid-title" class="panel">
+        <section id="panel-grid" aria-labelledby="grid-title" class="panel" hidden>
           <h2 id="grid-title">놓을 곳</h2>
           <p class="lead">클래스마다 한 자리이고, 한 자리에 물체 하나만 놓습니다. D7에서 저장한 자리(place.json)입니다.</p>
           <div class="grid-layout">
             <div class="grid-form">
               <ul id="place-list" class="place-list"></ul>
-              <button type="button" class="btn" data-test="slots">놓을 곳 비우기</button>
               <p class="hint">놓은 물체를 실제로 치운 뒤 누릅니다. 누르기 전에는 같은 자리에 또 놓지 않습니다. 자리를 바꾸려면 D7에서 <code>tools/setup_tools.py place class</code>를 다시 합니다.</p>
             </div>
             <figure class="grid-view">
@@ -586,11 +592,64 @@
           <div id="grid-notice" class="notice" role="status" hidden></div>
         </section>
 
+        <section id="panel-incident" aria-labelledby="incident-title" class="panel">
+          <div class="incident-head">
+            <h2 id="incident-title" tabindex="-1">실패 기록 살펴보기</h2>
+            <label><span>기록</span><select id="incident-pick"><option value="">읽는 중</option></select></label>
+          </div>
+          <div id="incident-body"></div>
+        </section>
+
+        <section id="panel-shot" aria-labelledby="shot-title" class="panel">
+          <h2 id="shot-title">촬영 결과 자세히 보기</h2>
+          <p id="eng-shot-when" class="hint" role="status">촬영 결과를 읽는 중입니다.</p>
+          <div class="eng-shots">
+            <figure class="shot"><img id="eng-shot-color" alt="물체 검출 결과가 표시된 컬러 사진" hidden><figcaption>검출 결과 사진</figcaption></figure>
+            <figure class="shot"><img id="eng-shot-depth" alt="거리를 색으로 나타낸 depth 사진" hidden><figcaption id="eng-depth-caption">depth 사진</figcaption></figure>
+          </div>
+          <dl id="eng-shot-facts" class="target"></dl>
+          <div id="eng-shot-objects" class="table-wrap"></div>
+        </section>
+
+        <section id="panel-error" aria-labelledby="error-title" class="panel">
+          <h2 id="error-title">위치 오차 확인</h2>
+          <p class="hint">카메라가 잰 물체 위치와 실제 위치를 비교합니다. 좌표는 로봇 베이스 기준이고 Z는 물체 윗면입니다. <span id="eng-error-when"></span></p>
+          <form id="eng-error-form" class="eng-error-form">
+            <label>촬영한 물체<select id="eng-error-object"></select></label>
+            <label>실제 X mm<input id="eng-error-x" type="number" step="any" inputmode="decimal" required></label>
+            <label>실제 Y mm<input id="eng-error-y" type="number" step="any" inputmode="decimal" required></label>
+            <label>실제 Z mm (선택)<input id="eng-error-z" type="number" step="any" inputmode="decimal"></label>
+            <div class="btn-row">
+              <button type="submit" id="eng-error-save" class="btn btn-primary" disabled>차이 기록</button>
+              <button type="button" id="eng-error-tip" class="btn btn-quiet">로봇 손가락 끝 위치 넣기</button>
+            </div>
+          </form>
+          <div id="eng-error-notice" class="notice" role="status" hidden></div>
+          <dl id="eng-error-facts" class="target"></dl>
+          <p id="eng-error-verdict" class="eng-verdict"></p>
+          <div id="eng-error-rows" class="table-wrap"></div>
+        </section>
+
+        <section id="panel-phone" aria-labelledby="phone-title" class="panel">
+          <h2 id="phone-title">스마트폰 스트리밍 상태</h2>
+          <div class="phone-line">
+            <span id="phone-state" class="status warn" role="status">확인 중</span>
+            <span id="phone-detail" class="hint">이 PC의 DroidCam Client를 확인합니다.</span>
+            <button type="button" id="phone-test" class="btn">영상 확인</button>
+          </div>
+          <div id="phone-notice" class="notice" role="status" hidden></div>
+          <div id="phone-result" class="phone-result" hidden>
+            <img id="phone-image" alt="방금 스마트폰에서 받은 화면">
+            <dl id="phone-facts" class="target"></dl>
+          </div>
+        </section>
+
         <section id="panel-test" aria-labelledby="test-title" class="panel">
           <h2 id="test-title">장비 테스트</h2>
           <p class="lead">사람이 누를 때만 돕니다. 로봇을 움직이지 않습니다.</p>
           <ul class="tests">
             <li><button type="button" class="btn" data-test="robot">로봇 상태 읽기</button><span>지금 끝단 자세와 관절값을 읽습니다.</span></li>
+            <li><button type="button" class="btn" data-test="slots">놓을 곳 비우기</button><span>놓은 물체를 실제로 치운 뒤 누릅니다. 누르기 전에는 같은 자리에 또 놓지 않습니다.</span></li>
           </ul>
           <div id="test-notice" class="notice" role="status" hidden></div>
         </section>
@@ -602,11 +661,42 @@
     <div class="manager-head">
       <div>
         <h2>관리자 운영 요약</h2>
-        <p class="hint"><code>demo_log.csv</code> 및 <code>app_log.csv</code> 누적 기록을 기반으로 표시합니다.</p>
+        <p class="hint">엔지니어 화면의 「동작」과 작업자 3D 화면의 작업 기록으로 만듭니다.</p>
       </div>
       <button type="button" id="manager-refresh" class="btn btn-quiet">요약 새로고침</button>
     </div>
 
+    <div class="ins-filters">
+      <label>기간<select id="ins-days"><option value="7">최근 7일</option><option value="30" selected>최근 30일</option><option value="90">최근 90일</option></select></label>
+      <label>장비<select id="ins-mode"><option value="real" selected>실제 장비</option><option value="sim">시뮬레이션</option></select></label>
+      <span id="ins-shifts" class="hint"></span>
+      <div class="btn-row">
+        <button type="button" class="btn" data-report="html" disabled>품질 리포트 저장</button>
+        <button type="button" class="btn btn-quiet" data-report="csv" disabled>실행 기록 CSV 저장</button>
+      </div>
+    </div>
+    <div id="ins-error" class="notice" role="status" hidden></div>
+    <div id="ins-body">
+      <div id="ins-cards" class="manager-cards"></div>
+      <section class="panel" aria-label="생산량과 사이클 시간 추이">
+        <div class="ins-pair">
+          <div id="ins-production" class="ins-chart"></div>
+          <div id="ins-cycle" class="ins-chart"></div>
+        </div>
+        <details class="ins-more"><summary>날짜별 숫자로 보기</summary><div id="ins-daily" class="table-wrap"></div></details>
+      </section>
+      <section class="panel" aria-labelledby="ins-anomaly-title">
+        <h2 id="ins-anomaly-title">충돌·이상 탐지</h2>
+        <p class="hint">로봇의 충돌·비상정지 신호, 연속 실패 3회, 최근 10회의 실패·재시도 급증, 보통보다 크게 느린 사이클을 찾습니다.</p>
+        <ul id="ins-anomalies" class="ins-anomalies"></ul>
+      </section>
+      <div class="ins-pair">
+        <section class="panel" aria-labelledby="ins-object-title"><h2 id="ins-object-title">물체별 결과</h2><div id="ins-objects" class="table-wrap"></div></section>
+        <section class="panel" aria-labelledby="ins-reason-title"><h2 id="ins-reason-title">멈춘 이유</h2><div id="ins-reasons" class="table-wrap"></div></section>
+      </div>
+    </div>
+
+    <h2>전체 누적 기록</h2>
     <div id="manager-summary-cards" class="manager-cards" aria-live="polite">
       <div class="mgr-card"><span class="mgr-label">불러오는 중</span><strong class="mgr-value">—</strong></div>
     </div>
@@ -630,11 +720,6 @@
         </table>
       </div>
     </section>
-
-    <section class="panel manager-roadmap" aria-labelledby="manager-roadmap-title">
-      <h2 id="manager-roadmap-title">프로젝트 3 확장 예정</h2>
-      <p class="hint">일자·작업조별 생산량 및 사이클 시간 통계 추이 그래프, 충돌/재시도 급증 이상 탐지, 품질 리포트 내보내기 기능이 추가될 예정입니다.</p>
-    </section>
   </section>
 
   <dialog id="confirm" aria-labelledby="confirm-title">
@@ -655,6 +740,7 @@
   </div>
 
   <script src="app.js"></script>
+  <script src="insights.js"></script>
   <script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
   <script type="module" src="twin.js"></script>
 </body>

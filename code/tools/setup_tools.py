@@ -294,9 +294,11 @@ def _charuco_points(gray: np.ndarray, board: dict) -> tuple[np.ndarray, np.ndarr
         for swap in (False, True):
             size = (board["rows"], board["cols"]) if swap else (board["cols"], board["rows"])
             grid = cv2.aruco.CharucoBoard(size, square, board["marker_mm"], cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, name)))
-            corners, ids, _, _ = cv2.aruco.CharucoDetector(grid).detectBoard(gray)
-            if ids is not None and len(ids) >= CHARUCO_MIN_CORNERS:
-                return (grid.getChessboardCorners()[ids.ravel()] - (square, square, 0)).astype(np.float32), corners, swap
+            for legacy in (False, True):
+                grid.setLegacyPattern(legacy)
+                corners, ids, _, _ = cv2.aruco.CharucoDetector(grid).detectBoard(gray)
+                if ids is not None and len(ids) >= CHARUCO_MIN_CORNERS:
+                    return (grid.getChessboardCorners()[ids.ravel()] - (square, square, 0)).astype(np.float32), corners, swap
     return None
 
 
