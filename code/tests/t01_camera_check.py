@@ -1,4 +1,4 @@
-"""카메라를 구동하지 않고 D9 연결 점검의 상태와 연결 해제를 확인한다."""
+"""카메라를 구동하지 않고 연결 점검의 상태와 연결 해제를 확인한다."""
 
 import sys
 from pathlib import Path
@@ -18,9 +18,9 @@ def main() -> None:
         "numpy": SimpleNamespace(ndarray=object),
         "mecheye.area_scan_3d_camera": sdk,
     }):
-        d9 = importlib.import_module("app")
-        app = d9.App(d9.ROOT)
-        probe = d9.POST_ROUTES["/api/camera/check"]
+        robot_app = importlib.import_module("app")
+        app = robot_app.App(robot_app.ROOT)
+        probe = robot_app.POST_ROUTES["/api/camera/check"]
         connection = sdk.Camera.return_value
         ok = SimpleNamespace(is_ok=lambda: True)
         refused = SimpleNamespace(is_ok=lambda: False, error_description="test: connection refused")

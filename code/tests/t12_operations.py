@@ -194,3 +194,15 @@ def test_engineer_failure_is_saved_with_shot(tmp_path):
         "objects": [{"name": "원통", "x_mm": 300.0, "y_mm": -300.0}], "obstacles": []})
     found = operations.incident_detail(root, operations.incident_list(root)["items"][0]["id"])
     assert found["shot"]["age_s"] == 30 and found["path"][0]["name"] == "집을 곳 위" and found["images"] == ["color"]
+
+
+def test_incident_list_tells_last_success_per_mode(tmp_path):
+    assert operations.incident_list(tmp_path)["last_ok"] == {}
+    run_rows(tmp_path, [
+        ("2026-12-30 09:00:00", "원통", "완주", "", 1, 10),
+        ("2026-12-30 10:00:00", "원통", "완주", "", 1, 10),
+        ("2026-12-30 11:00:00", "원통", "실패", "멈춤", 0, 3),
+        ("2026-12-30 12:00:00", "원통", "중단", "사람이 멈춤", 0, 3),
+    ])
+    operations.log_run(tmp_path, False, "원통", "완주", "", 1, 5.0, NOW)
+    assert operations.incident_list(tmp_path)["last_ok"] == {"real": "2026-12-30 10:00:00", "sim": "2026-12-30 15:00:00"}

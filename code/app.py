@@ -1,11 +1,11 @@
-"""ADV_ROBOT 시연 앱 — D1~D8 결과를 읽어 점검하고, 촬영 → 검출 → 경로 → 확인 → 동작으로 물체를 집어 옮긴다.
+"""ADV_ROBOT 시연 앱 — 설정 파일을 읽어 점검하고, 촬영 → 검출 → 경로 → 확인 → 동작으로 물체를 집어 옮긴다.
 
 실행: python app.py real       (카메라, HCR-3A, 그리퍼. 조가 스스로 실행한다)
 - 이 컴퓨터(127.0.0.1)에서만 열린다. 화면은 app/ 폴더, API는 /api/ 아래다
 - 로봇은 화면의 「동작」(경로 검사 통과 + 비상정지 확인 + 확인 번호)과 「촬영 대기 자세로 보내기」에서만 움직인다
 - 한 번에 한 요청만 실행한다. 실행 중 다른 요청은 「실행 중」으로 거절한다
-- 놓을 곳은 클래스마다 D7 place.json의 한 자리다. 앱은 그 파일을 고치지 않는다
-- 「동작」 한 번마다 demo_log.csv에 한 줄을 더한다(실습 3 시연 기록)
+- 놓을 곳은 클래스마다 place.json의 한 자리다. 앱은 그 파일을 고치지 않는다
+- 「동작」 한 번마다 demo_log.csv에 한 줄을 더한다
 """
 
 import argparse
@@ -501,7 +501,7 @@ class TwinRunner:
                         initial_obj_sig,
                     ),
                     daemon=True,
-                    name="d9-twin-runner",
+                    name="twin-runner",
                 )
                 self._worker = worker
                 worker.start()
@@ -1293,7 +1293,7 @@ def _load(path: Path, name: str) -> ModuleType:
 def photo_fill(img: np.ndarray | None, region: np.ndarray | None) -> str | None:
     """작업대에 펼친 사진에서 목표 물체를 들어낸 자리를 덮을 색(#rrggbb): 마스크 바깥 둘레 띠(폭 7 px)의 가운데 값.
 
-    마스크(D5 target_mask.png)가 없거나 비었거나 사진과 크기가 다르면 None이고, 그러면 디지털 트윈은 사진 속 물체를 옮기지 않는다.
+    마스크(target_mask.png)가 없거나 비었거나 사진과 크기가 다르면 None이고, 그러면 디지털 트윈은 사진 속 물체를 옮기지 않는다.
     """
     if img is None or region is None or region.shape != img.shape[:2]:
         return None
@@ -1305,7 +1305,7 @@ def photo_fill(img: np.ndarray | None, region: np.ndarray | None) -> str | None:
 
 
 def twin_objects(csv_path: Path, k: dict, t: np.ndarray, target_uv: tuple[float, float] | None) -> list[dict]:
-    """D5 objects.csv의 물체마다 베이스 좌표 (가운데 X, Y, 위Z), 크기, 긴 쪽 방향. depth가 없는 물체는 뺀다.
+    """objects.csv의 물체마다 베이스 좌표 (가운데 X, Y, 위Z), 크기, 긴 쪽 방향. depth가 없는 물체는 뺀다.
 
     디지털 트윈 그림용 근사다: 크기는 √넓이(px)를 mm로 바꾼 한 변, 방향은 사진의 긴 쪽 각도를 베이스로 옮긴 것.
     """
@@ -1393,7 +1393,7 @@ class App:
         self._shot: dict | None = None
         self._prepared: dict = {}
         self.archive_done = None
-        self.frame_assets = None  # (회차 ID, 배열, 저장 작업). 첫 앱 촬영 전에는 D8이 저장한 파일을 읽는다.
+        self.frame_assets = None  # (회차 ID, 배열, 저장 작업). 첫 앱 촬영 전에는 find_cylinder.py가 저장한 파일을 읽는다.
 
         self._auto_obstacles: list[dict] = []
         self._manual_obstacles_cache: list[dict] | None = None
@@ -1412,11 +1412,11 @@ class App:
 
         if self.real:
             self.sim = None
-            self.run_all = _load(self.root / "camera" / "2_run_all.py", "_d9_app_run_all")
-            self.finder = _load(self.root / "camera" / "find_cylinder.py", "_d9_app_finder") if self.run_all.FIND_BY_HEIGHT else None
-            self.camera_io = self.finder.dice_pick if self.finder else _load(self.root / "camera" / "dice_pick.py", "_d9_camera")
+            self.run_all = _load(self.root / "camera" / "2_run_all.py", "_adv_app_run_all")
+            self.finder = _load(self.root / "camera" / "find_cylinder.py", "_adv_app_finder") if self.run_all.FIND_BY_HEIGHT else None
+            self.camera_io = self.finder.dice_pick if self.finder else _load(self.root / "camera" / "dice_pick.py", "_adv_camera")
             self.camera = self.camera_io.CameraSession()
-            self.archive = ThreadPoolExecutor(max_workers=1, thread_name_prefix="d9-image")
+            self.archive = ThreadPoolExecutor(max_workers=1, thread_name_prefix="image-archive")
         else:
             self.run_all = None
             self.finder = None
@@ -1833,7 +1833,7 @@ class App:
         return f"로봇이 촬영 대기 자세가 아닙니다(관절 차이 최대 {diff:.1f}°, 허용 {robot_io.HOME_TOL_DEG}°). 「촬영 대기 자세로 보내기」를 누르세요."
 
     def _run_stages(self, frame: dict, pending: dict, timings: dict) -> tuple[list[dict], dict | None]:
-        """촬영·검출·좌표변환을 D8 find_cylinder.py로 앱 안에서 돌린다(높이로 찾지 않으면 run_stage). (단계 결과, 멈췄으면 그 결과)."""
+        """촬영·검출·좌표변환을 find_cylinder.py로 앱 안에서 돌린다(높이로 찾지 않으면 run_stage). (단계 결과, 멈췄으면 그 결과)."""
         done: list[dict] = []
         for (name, folder, args, outs), phase in zip(self._stages(), ("capture_stage", "detection", "base_coordinates")):
             if name == "검출":
@@ -1907,7 +1907,7 @@ class App:
         failed = self._failed_checks()
         timings["readiness"] = time.perf_counter_ns() - began
         if failed:
-            raise Reply(f"준비 점검을 통과하지 못한 항목이 있습니다: {failed}. 엔지니어 화면의 「동작」 아래 안내를 보고 고치세요.")
+            raise Reply(f"준비 점검을 통과하지 못한 항목이 있습니다: {failed}. 「관리」 화면의 「시험 점검」에서 「동작」 아래 안내를 보고 고치세요.")
         began = time.perf_counter_ns()
         problem = self._wait_pose_problem()
         timings["wait_pose_check"] = time.perf_counter_ns() - began
@@ -2804,7 +2804,7 @@ class App:
         if found is None or target is None:
             return None
         base = _read_json(self.root / "captures" / "base_target.json") or {}
-        is_round = "yaw_base_deg" in base and base["yaw_base_deg"] is None  # D6가 둥근 물체로 봤다
+        is_round = "yaw_base_deg" in base and base["yaw_base_deg"] is None  # 2_to_base.py가 둥근 물체로 봤다
         box = gripper_tools.target_box(mask, k, t, target.get("z_top_mm") or target["z_mm"], is_round) or {
             "x_mm": found["x_mm"], "y_mm": found["y_mm"], "long_mm": found["size_mm"] * 1.4, "short_mm": found["size_mm"] * 0.7, "yaw_deg": found["yaw_deg"], "round": is_round,
         }
@@ -2821,7 +2821,7 @@ class App:
         return gripper_tools.grasp(poses[pick_engine.GRIP_AT - 1], poses[pick_engine.RELEASE_AT - 1], p["raw"], p["target"], box, gripper, others)
 
     def _twin_joints(self, limits, poses: list, notes: list[str]) -> tuple[list | None, list]:
-        """화면 속 HCR-3A(D3 robot_view.py)의 관절값: 촬영 대기 자세, 경유점마다. 그릴 수 없으면 None·[]와 이유 한 줄."""
+        """화면 속 HCR-3A(robot_view.py)의 관절값: 촬영 대기 자세, 경유점마다. 그릴 수 없으면 None·[]와 이유 한 줄."""
         home, joints, why = pick_engine.reach(self.root, True, limits, poses)
         if home is None:
             notes.append(why or "화면 속 로봇을 촬영 대기 자세로 놓지 못했습니다(자세가 없거나 팔이 닿지 않음).")
@@ -2831,7 +2831,7 @@ class App:
         return home, joints
 
     def twin_robot(self, _body: dict) -> dict:
-        """화면 속 HCR-3A 모양(D3 robot_model/hcr3a.npz): DH 표와 링크 7개의 꼭짓점·삼각형(링크 좌표, mm). 화면이 처음 한 번 받는다."""
+        """화면 속 HCR-3A 모양(robot_model/hcr3a.npz): DH 표와 링크 7개의 꼭짓점·삼각형(링크 좌표, mm). 화면이 처음 한 번 받는다."""
         path = self.root / "robot" / "robot_model" / "hcr3a.npz"
         if not path.exists():
             raise Reply("robot_model/hcr3a.npz가 없습니다. git에서 다시 받으세요.")
@@ -2950,7 +2950,7 @@ class Handler(SimpleHTTPRequestHandler):
             reply = (200, func(self.app, body))
         except Reply as e:
             reply = (e.status, {"ok": False, "reason": e.reason})
-        except SystemExit as e:  # D6~D8 함수는 학생에게 보일 안내를 SystemExit으로 낸다
+        except SystemExit as e:  # 도구 함수는 화면에 보일 안내를 SystemExit으로 낸다
             reply = (200, {"ok": False, "reason": str(e)})
         finally:
             if locked:

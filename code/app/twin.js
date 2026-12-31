@@ -33,7 +33,7 @@ const COLORS = {
   path: "#0f6c80",
   safePath: "#16a34a",
   blockedPath: "#dc2626",
-  ws: "#8a98a3",
+  ws: "#65666c",
   jaw: "#26262b",
   body: "#2b2c30",
   guide: "#1a73d9",
@@ -45,7 +45,7 @@ const COLORS = {
   obsEdge: "#1e1b4b",
   direct: "#0284c7",
   via: "#7c3aed",
-  queueBg: "#0f6c80",
+  queueBg: "#29292b",
 };
 
 const SPEEDS = [0.5, 1, 2, 4];
@@ -71,15 +71,15 @@ const reducedMotionQuery = typeof window.matchMedia === "function"
   ? window.matchMedia("(prefers-reduced-motion: reduce)")
   : { matches: false };
 
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-renderer.setClearColor("#eef3f5");
+renderer.setClearColor("#f5f5f6", 0);
 if (view) view.append(renderer.domElement);
 
 const scene = new THREE.Scene();
 const sun = new THREE.DirectionalLight("#ffffff", 1.35);
 sun.position.set(350, -650, 1500);
-scene.add(new THREE.HemisphereLight("#ffffff", "#cbd5e1", 2.1), sun);
+scene.add(new THREE.HemisphereLight("#ffffff", "#d4d6da", 2.1), sun);
 
 const eye = new THREE.PerspectiveCamera(40, 1, 10, 20000);
 const controls = new OrbitControls(eye, renderer.domElement);
@@ -441,14 +441,14 @@ function buildTable(d, z0) {
   const h = y[1] - y[0];
   const cx = (x[0] + x[1]) / 2;
   const cy = (y[0] + y[1]) / 2;
-  const slab = new THREE.Mesh(new THREE.BoxGeometry(w, h, TABLE_THICKNESS_MM), mat("#e1e7eb", { roughness: 0.95 }));
+  const slab = new THREE.Mesh(new THREE.BoxGeometry(w, h, TABLE_THICKNESS_MM), mat("#eeeff1", { roughness: 0.95 }));
   slab.position.set(cx, cy, z0 - TABLE_THICKNESS_MM / 2 - 0.8);
-  const edge = new THREE.LineSegments(new THREE.EdgesGeometry(slab.geometry), new THREE.LineBasicMaterial({ color: "#6b7a85" }));
+  const edge = new THREE.LineSegments(new THREE.EdgesGeometry(slab.geometry), new THREE.LineBasicMaterial({ color: "#85868c" }));
   edge.position.copy(slab.position);
   const points = [];
   for (let gx = Math.ceil(x[0] / 100) * 100; gx <= x[1]; gx += 100) points.push(new THREE.Vector3(gx, y[0], z0), new THREE.Vector3(gx, y[1], z0));
   for (let gy = Math.ceil(y[0] / 100) * 100; gy <= y[1]; gy += 100) points.push(new THREE.Vector3(x[0], gy, z0), new THREE.Vector3(x[1], gy, z0));
-  const grid = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(points), new THREE.LineBasicMaterial({ color: "#c3cdd4" }));
+  const grid = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(points), new THREE.LineBasicMaterial({ color: "#cdced3" }));
   worldGroup.add(slab, edge, grid);
   if (d.table) worldGroup.add(label(`작업대 ${Math.round(w)} × ${Math.round(h)} mm`, new THREE.Vector3(x[1] - 110, y[0], z0 + 14), COLORS.ws, 13));
 }

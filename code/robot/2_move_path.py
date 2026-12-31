@@ -1,20 +1,20 @@
-"""D7 실습 2~4 — 경유점 6개를 차례로 지나 물체 위에서 놓을 곳까지 간다. 그리퍼는 쓰지 않는다.
+"""경유점 6개를 차례로 지나 물체 위에서 놓을 곳까지 간다. 그리퍼는 쓰지 않는다.
 
   홈 포즈 → 1 물체 위 → 2 집는 높이 → 3 다시 물체 위 → 4 놓을 곳 위 → 5 놓는 높이 → 6 다시 놓을 곳 위 → 홈 포즈
 실행: python robot/2_move_path.py         연습 로봇 (화면 출력만. 아무것도 움직이지 않는다). sim을 붙이면 움직이기 전 시뮬레이션 창(path_sim.py)을 본다
       python robot/2_move_path.py real    실제 로봇 HCR-3A (조가 스스로 실행, 비상정지 버튼 옆에 한 사람). Enter 전에 시뮬레이션 창이 경로를 구간마다 보여 준다(Space나 →로 다음 구간, 창을 닫으면 Enter를 묻는다)
-      python robot/2_move_path.py nooffset      D6 보정(offset.json)을 빼고 간다. 보정 전후 비교용. real과 함께 쓸 수 있다
+      python robot/2_move_path.py nooffset      보정(offset.json)을 빼고 간다. 보정 전후 비교용. real과 함께 쓸 수 있다
       python robot/2_move_path.py real measure  2번(집는 높이)에 도착하면 멈추고 Enter를 기다린다. 그 사이 끝단 바로 아래와 물체 중심 표시의 어긋남을 자로 잰다
       python robot/2_move_path.py as 원통       연습 전용. 물체 이름을 원통으로 보고 놓을 곳을 고른다(분류 연습). real에는 쓰지 못한다
-- D6 offset.json(dx_mm, dy_mm)이 있으면 물체 X, Y에 더해 경로를 만든다(apply_offset). 보정 전후 값을 출력한다
+- offset.json(dx_mm, dy_mm)이 있으면 물체 X, Y에 더해 경로를 만든다(apply_offset). 보정 전후 값을 출력한다
 - place.json에 by_class가 있으면 물체 이름의 놓을 곳으로 간다. 이름이 없으면 공통 놓을 곳(place.json의 x_mm, y_mm, z_mm)으로 간다(choose_place)
 - 움직이기 전에 경유점 6개를 모두 검사한다. 하나라도 검사에 실패하면 1번으로도 움직이지 않는다
 - 사진은 로봇이 홈 포즈에 있을 때 찍으므로(카메라가 손목에 달려 있다) 홈 포즈에서 출발한다. 로봇이 홈이 아니면 홈으로 돌려놓고 멈춘다(robot_io.require_home)
-- 이동은 D6 robot_io.move_to 한 곳을 거친다. 한 구간에서 멈추면 다음 경유점으로 가지 않는다. 홈에서 1번까지는 직선 이동이다
+- 이동은 robot_io.move_to 한 곳을 거친다. 한 구간에서 멈추면 다음 경유점으로 가지 않는다. 홈에서 1번까지는 직선 이동이다
 - 6번 뒤에는 관절 이동으로 홈 포즈에 돌아온다(robot_io.move_home). 홈 복귀 시간은 path_log.csv에 넣지 않고, 복귀했는지만 home_ok(1/0)로 남긴다
 - 경로 표 끝 열 「그리퍼가 있으면 TCP rz」는 평행 그리퍼가 물체의 짧은 변을 물도록 끝단을 돌릴 때의 rz다. 계산해서 출력만 한다.
-  실제 이동은 홈 포즈 자세 그대로다(그리퍼는 달려 있지만 D7은 여닫지 않고 손목도 돌리지 않는다. D8 1_pick_place.py가 이 rz로 돌린다). 식은 gripper_rz_deg() 설명을 본다
-필요: robot_io.py, robot.json, base_target.json, offset.json(없으면 연습만 보정 없이), place.json (0_make_sample.py 또는 tools/setup_tools.py place)
+  실제 이동은 홈 포즈 자세 그대로다(이 스크립트는 그리퍼를 여닫지 않고 손목도 돌리지 않는다. 앱이 이 rz로 돌린다). 식은 gripper_rz_deg() 설명을 본다
+필요: robot_io.py, robot.json, base_target.json, offset.json(없으면 연습만 보정 없이), place.json (tools/setup_tools.py place)
 결과: 검사를 통과해 이동을 시작한 실행마다 captures/path_log.csv에 한 줄 덧붙는다(놓을 곳 이름, 보정 사용 여부와 값 포함). 제출 파일이다
 """
 
@@ -39,10 +39,10 @@ TRAVEL_MM_S = 20.0  # 옮길 때 높이에서 움직이는 속도. 조 설정 �
 NEAR_MM_S = 20.0  # 물체 가까이에서 내려가고 올라오는 속도
 SAME_SPOT_MM = 50.0  # 물체와 놓을 곳이 이보다 가까우면 같은 자리로 본다
 PLACE_FROM = 4  # 4~6번 경유점은 놓을 곳 쪽이다. 놓을 곳은 작업 범위 X, Y 밖이어도 된다(최저 허용 높이와 Z 범위는 그대로 검사한다)
-OFFSET_LIMIT_MM = 20.0  # D6 보정의 크기(√(dx²+dy²))가 이보다 크면 단위나 부호를 잘못 넣은 것으로 보고 멈춘다
+OFFSET_LIMIT_MM = 20.0  # 보정의 크기(√(dx²+dy²))가 이보다 크면 단위나 부호를 잘못 넣은 것으로 보고 멈춘다
 LOG_PATH = Path("captures") / "path_log.csv"
 LOG_HEADER = "mode,object_x_mm,object_y_mm,reached,home_ok,expected_total_s,actual_total_s,t1_s,t2_s,t3_s,t4_s,t5_s,t6_s,place,offset_used,offset_dx_mm,offset_dy_mm,measure"
-JAW_OFFSET_FROM_TOOL_X_DEG = 0.0  # 가정: 그리퍼 턱이 벌어지는 방향이 홈 포즈에서 도구 X축과 같다(0°). D8 README 「0. 준비」 6번에서 실제 턱 방향으로 고친다(재는 법: README 실습 3 순서 1. D7에서는 바꾸지 않는다)
+JAW_OFFSET_FROM_TOOL_X_DEG = 0.0  # 가정: 그리퍼 턱이 벌어지는 방향이 홈 포즈에서 도구 X축과 같다(0°). 실제 턱 방향이 다르면 고친다
 WRIST_RZ_RANGE_DEG = (-150.0, 150.0)  # 가정: 손목이 돌 수 있는 rz 범위. 실제 장비 값은 강사에게 확인한다. 밖이면 경고만 하고 멈추지 않는다
 
 
@@ -73,11 +73,11 @@ def make_path(target: dict, place: dict, rotation: tuple[float, float, float]) -
 
 
 def apply_offset(target: dict, offset: dict | None) -> dict:
-    """D6 보정(offset.json의 dx_mm, dy_mm)을 물체 X, Y에 더한 새 target을 돌려준다. offset이 None이면 그대로다. 원래 target은 바꾸지 않는다."""
+    """보정(offset.json의 dx_mm, dy_mm)을 물체 X, Y에 더한 새 target을 돌려준다. offset이 None이면 그대로다. 원래 target은 바꾸지 않는다."""
     corrected = dict(target)
     if offset is None:
         return corrected
-    # TODO(빈칸): 보정한 X = 물체 X + dx_mm, 보정한 Y = 물체 Y + dy_mm. D6 setup_tools.py offset의 dx_mm는 「목표에 더할 값」이다
+    # TODO(빈칸): 보정한 X = 물체 X + dx_mm, 보정한 Y = 물체 Y + dy_mm. setup_tools.py offset의 dx_mm는 「목표에 더할 값」이다
     corrected["x_mm"] = target["x_mm"] + offset["dx_mm"]
     corrected["y_mm"] = target["y_mm"] + offset["dy_mm"]
     return corrected
@@ -96,21 +96,21 @@ def check_offset(offset: dict) -> None:
     """보정 값이 숫자이고 크기가 OFFSET_LIMIT_MM 이하인지 본다. mm를 다른 단위로 넣거나 자리를 잘못 쓴 파일을 움직이기 전에 거른다."""
     values = [offset.get("dx_mm"), offset.get("dy_mm")]
     if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values):
-        raise SystemExit(f"{OFFSET_PATH.as_posix()}의 dx_mm, dy_mm가 숫자가 아닙니다. D6 setup_tools.py offset를 다시 실행하세요.")
+        raise SystemExit(f"{OFFSET_PATH.as_posix()}의 dx_mm, dy_mm가 숫자가 아닙니다. setup_tools.py offset를 다시 실행하세요.")
     size = math.hypot(*values)
     if size > OFFSET_LIMIT_MM:
         raise SystemExit(f"보정 크기 {size:.1f} mm가 한도 {OFFSET_LIMIT_MM:.0f} mm보다 큽니다. dx_mm, dy_mm의 단위(mm)와 값을 확인하세요. 아무 경유점으로도 움직이지 않았습니다.")
 
 
 def load_offset(real: bool, skip: bool) -> dict | None:
-    """D6 offset.json을 읽는다. skip(nooffset)이면 None. 파일이 없으면 경고를 내고 보정 없이(dx 0, dy 0) 간다."""
+    """offset.json을 읽는다. skip(nooffset)이면 None. 파일이 없으면 경고를 내고 보정 없이(dx 0, dy 0) 간다."""
     if skip:
         return None
     if not OFFSET_PATH.exists():
-        hint = "보정하려면 D6에서 5회 측정 뒤 python tools/setup_tools.py offset를 실행하세요." if real else "연습 파일은 python 0_make_sample.py가 만듭니다."
+        hint = "보정하려면 5회 측정 뒤 python tools/setup_tools.py offset를 실행하세요." if real else "연습 값은 python tools/setup_tools.py offset sample로 만듭니다."
         print(f"경고: {OFFSET_PATH.as_posix()}이 없어 보정 없이(dx 0, dy 0) 갑니다. {hint}")
         return None
-    offset = read_json(OFFSET_PATH, "D6에서 python tools/setup_tools.py offset를 실행하세요.")
+    offset = read_json(OFFSET_PATH, "python tools/setup_tools.py offset를 실행하세요.")
     check_offset(offset)
     return offset
 
@@ -135,7 +135,7 @@ def gripper_rz_deg(yaw_base_deg: float, home_rotation: tuple[float, float, float
 def grip_rotation(target: dict, limits) -> tuple[float, float, float]:
     """경로에 쓸 TCP 자세 (rx, ry, rz). rx, ry는 robot.json의 tool_rotation_deg 그대로, rz는 그리퍼가 짧은 변을 무는 각도(gripper_rz_deg).
 
-    D8 1_pick_place.py와 D9 시연 앱이 쓴다. D7 실습은 출력만 하고 이 자세로 움직이지 않는다.
+    시연 앱이 쓴다. 이 스크립트는 출력만 하고 이 자세로 움직이지 않는다.
     물체 각도가 없으면(yaw_base_deg가 None) tool_rotation_deg 그대로. rz가 손목 범위 밖이면 움직이기 전에 멈춘다.
     """
     rx, ry, rz = limits.tool_rotation_deg
@@ -238,7 +238,7 @@ def parse_args(argv: list[str]) -> tuple[bool, bool, str | None, bool, bool]:
         else:
             raise SystemExit(f"'{' '.join(argv)}'는 쓸 수 없다. 연습은 인자 없이 python robot/2_move_path.py, 실제 장비는 real, 보정 없이는 nooffset, 2번에서 멈춰 자로 재려면 real measure, 연습에서 물체 이름을 바꾸려면 as 원통 처럼, 연습에서 시뮬레이션 창을 보려면 sim을 쓴다(소문자 real, nooffset, measure, sim, as만)")
     if real and as_name is not None:
-        raise SystemExit("as는 연습 로봇에서만 쓴다. real은 D5가 본 물체 이름(base_target.json의 name)으로만 놓을 곳을 고른다.")
+        raise SystemExit("as는 연습 로봇에서만 쓴다. real은 카메라가 본 물체 이름(base_target.json의 name)으로만 놓을 곳을 고른다.")
     if measure and not real:
         raise SystemExit("measure는 real과 함께만 쓴다. 연습 로봇은 자로 잴 끝단이 없다.")
     return real, nooffset, as_name, measure, sim
@@ -260,10 +260,10 @@ def check_spots(real: bool, target: dict, place: dict, files: tuple) -> None:
 def show_plan(raw: dict, target: dict, offset: dict | None, place: dict, name: str, label: str) -> None:
     """보정 전후 물체 자리와 고른 놓을 곳을 출력한다."""
     if offset is None:
-        print("D6 보정 없음: base_target.json 자리 그대로 간다")
+        print("보정 없음: base_target.json 자리 그대로 간다")
     else:
         mark = " (연습 값)" if offset.get("practice") is not False else ""
-        print(f"D6 보정{mark}: dx {offset['dx_mm']:+.2f} mm, dy {offset['dy_mm']:+.2f} mm (n={offset.get('n', '?')})")
+        print(f"보정{mark}: dx {offset['dx_mm']:+.2f} mm, dy {offset['dy_mm']:+.2f} mm (n={offset.get('n', '?')})")
         print(f"  물체 X {raw['x_mm']:.1f} → {target['x_mm']:.1f}   Y {raw['y_mm']:.1f} → {target['y_mm']:.1f} mm")
     by_class = place.get("by_class") or {}
     if label == "공통" and by_class:
@@ -274,7 +274,7 @@ def show_plan(raw: dict, target: dict, offset: dict | None, place: dict, name: s
 def print_grip(target: dict, limits) -> str:
     """그리퍼가 있으면의 rz를 계산해 출력하고, 경로 표 끝 열에 넣을 글을 돌려준다."""
     if "yaw_base_deg" not in target:
-        raise SystemExit("base_target.json에 yaw_base_deg가 없습니다. D6 2_to_base.py를 다시 실행하세요.")
+        raise SystemExit("base_target.json에 yaw_base_deg가 없습니다. 2_to_base.py를 다시 실행하세요.")
     yaw = target["yaw_base_deg"]
     home_rotation = limits.home_pose.rotation_deg if limits.home_pose else limits.tool_rotation_deg  # 홈 포즈 저장 전이면 robot.json의 tool_rotation_deg
     if yaw is None:
@@ -289,15 +289,15 @@ def print_grip(target: dict, limits) -> str:
 def check_unchanged(raw: dict, offset: dict | None, nooffset: bool) -> None:
     """처음에 읽은 base_target.json과 offset.json을 다시 읽어, 없어졌거나 값이 바뀌었으면 멈춘다.
 
-    로봇 연결과 Enter를 기다리는 사이에 D6 tools/setup_tools.py home real을 실행하면 두 파일을 지운다. 그 전에 만든 경로로 움직이지 않게 한다.
+    로봇 연결과 Enter를 기다리는 사이에 tools/setup_tools.py home real을 실행하면 두 파일을 지운다. 그 전에 만든 경로로 움직이지 않게 한다.
     """
     stopped = "아무 경유점으로도 움직이지 않았습니다."
     try:
-        same = read_json(BASE_PATH, "D6 2_to_base.py를 먼저 실행하세요.") == raw and load_offset(True, nooffset) == offset
+        same = read_json(BASE_PATH, "2_to_base.py를 먼저 실행하세요.") == raw and load_offset(True, nooffset) == offset
     except SystemExit as e:
         raise SystemExit(f"{e}\n실행을 시작한 뒤 파일이 없어졌거나 바뀌었습니다. {stopped}") from None
     if not same:
-        raise SystemExit(f"실행을 시작한 뒤 base_target.json이나 offset.json이 바뀌었습니다. {stopped} D5 촬영부터 다시 실행하세요.")
+        raise SystemExit(f"실행을 시작한 뒤 base_target.json이나 offset.json이 바뀌었습니다. {stopped} 촬영부터 다시 실행하세요.")
 
 
 def check_blanks() -> None:
@@ -309,8 +309,8 @@ def check_blanks() -> None:
 
 def load_inputs(real: bool, nooffset: bool, as_name: str | None) -> tuple[dict, dict | None, dict, dict, str, str, robot_io.Limits]:
     """값 파일을 읽고 검사해 (보정 전 물체 자리, 오프셋, 보정한 물체 자리, 놓을 곳, 물체 이름, 놓을 곳 이름, 로봇 한계)를 돌려준다."""
-    raw = read_json(BASE_PATH, "D6 2_to_base.py를 먼저 실행하세요.")
-    place_all = read_json(PLACE_PATH, "연습이면 0_make_sample.py, 실제 장비면 setup_tools.py place를 먼저 실행하세요.")
+    raw = read_json(BASE_PATH, "2_to_base.py를 먼저 실행하세요.")
+    place_all = read_json(PLACE_PATH, "python tools/setup_tools.py place를 먼저 실행하세요.")
     if not ROBOT_PATH.exists():
         raise SystemExit("robot.json이 없습니다. tools/setup_tools.py home real을 실행하세요.")
     limits = robot_io.load_limits(ROBOT_PATH)
@@ -323,7 +323,7 @@ def load_inputs(real: bool, nooffset: bool, as_name: str | None) -> tuple[dict, 
 
 
 def print_passed(path: list[tuple], limits) -> None:
-    """경로 검사를 통과했다고 알린다. 놓을 곳이 작업 범위 X, Y 밖이면 경고 한 줄을 더 낸다(D8도 부른다)."""
+    """경로 검사를 통과했다고 알린다. 놓을 곳이 작업 범위 X, Y 밖이면 경고 한 줄을 더 낸다."""
     print("경로 검사 통과: 경유점 6개 모두 최저 허용 높이, 작업 범위, 속도, 제한 시간 안")
     spot = path[PLACE_FROM - 1][1]
     if not all(low <= value <= high for value, (low, high) in zip((spot.x_mm, spot.y_mm), limits.workspace_mm)):
@@ -347,8 +347,8 @@ def checked_path(raw: dict, target: dict, offset: dict | None, place: dict, name
 def show_simulation(robot, real: bool, limits: robot_io.Limits, path: list[tuple], tops: list[tuple] | None = None) -> None:
     """움직이기 전에 화면 속 로봇으로 경로를 구간마다 보여 준다(path_sim.py). 그릴 수 없으면 이유만 출력하고 넘어간다.
 
-    tops는 회색 공으로 그릴 물체 윗면과 놓을 곳 윗면이다. 비우면 2번·5번에서 DOWN_MM을 뺀 자리를 쓴다(D8은 집는 깊이가 있어 직접 준다)."""
-    if not Path(__file__).with_name("path_sim.py").exists():  # D8에서 불러도 이 파일 옆에서 찾는다
+    tops는 회색 공으로 그릴 물체 윗면과 놓을 곳 윗면이다. 비우면 2번·5번에서 DOWN_MM을 뺀 자리를 쓴다."""
+    if not Path(__file__).with_name("path_sim.py").exists():  # 다른 곳에서 불러도 이 파일 옆에서 찾는다
         print("시뮬레이션: path_sim.py가 없어 창을 띄우지 않습니다. git pull로 code 폴더를 다시 받으세요.")
         return
     if tops is None:

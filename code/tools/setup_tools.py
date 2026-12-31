@@ -39,7 +39,7 @@ TOOL_CAM_MIN_MM = 10.0  # 카메라는 끝단에서 이보다 멀리 달려 있�
 
 
 def pose_matrix(pose: robot_io.Pose) -> np.ndarray:
-    """끝단 위치·자세 → 4×4 T_base_tool. 자세는 베이스 X, Y, Z축 차례로 rx, ry, rz만큼 돈다(R = Rz @ Ry @ Rx). D9 setup_tools.py가 보정 계산에 쓴다."""
+    """끝단 위치·자세 → 4×4 T_base_tool. 자세는 베이스 X, Y, Z축 차례로 rx, ry, rz만큼 돈다(R = Rz @ Ry @ Rx). 손-눈 보정 계산에 쓴다."""
     rx, ry, rz = (math.radians(a) for a in pose.rotation_deg)
     cx, sx, cy, sy, cz, sz = math.cos(rx), math.sin(rx), math.cos(ry), math.sin(ry), math.cos(rz), math.sin(rz)
     r_x = np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]])
@@ -170,7 +170,7 @@ def save_home(real: bool, joints: tuple[float, ...], pose: robot_io.Pose, vertic
         return
     old_home = data.get("home_joints_deg")
     if old_home and max(abs(a - b) for a, b in zip(joints, old_home)) > robot_io.HOME_TOL_DEG:
-        print("홈 포즈가 바뀌었습니다. 손목 카메라면 D5 바닥 depth와 촬영부터 다시 하고, 고정 카메라면 새 자세에서 로봇 팔이 사진에 찍히지 않는지 확인하세요.")
+        print("홈 포즈가 바뀌었습니다. 손목 카메라면 바닥 depth와 촬영부터 다시 하고, 고정 카메라면 새 자세에서 로봇 팔이 사진에 찍히지 않는지 확인하세요.")
     data["home_joints_deg"] = [round(a, 3) for a in joints]
     data["home_tool_pose"] = [round(a, 2) for a in (pose.x_mm, pose.y_mm, pose.z_mm, *pose.rotation_deg)]
     if vertical:
@@ -193,8 +193,8 @@ def remove_stale() -> None:
             MOVE_LOG.rename(kept)
         except OSError:
             raise SystemExit(f"{MOVE_LOG.as_posix()}의 이름을 바꾸지 못했습니다. 이 파일을 연 프로그램(엑셀 등)을 닫고 다시 실행하세요. 저장하지 않았습니다.") from None
-        print(f"옮김: {MOVE_LOG.as_posix()} → {kept.name} (옛 T_base_cam.json으로 한 이동 기록입니다. 저장이 끝나면 실습 4의 5회를 다시 하고 setup_tools.py의 ERROR_DX_MM, ERROR_DY_MM도 새로 잰 값으로 바꾸세요.)")
-    for path, redo in ((BASE_PATH, "python robot/2_to_base.py를 다시 실행하세요"), (OFFSET_PATH, "실습 4의 5회 측정과 python tools/setup_tools.py offset를 다시 하세요")):
+        print(f"옮김: {MOVE_LOG.as_posix()} → {kept.name} (옛 T_base_cam.json으로 한 이동 기록입니다. 저장이 끝나면 5회 측정을 다시 하고 setup_tools.py의 ERROR_DX_MM, ERROR_DY_MM도 새로 잰 값으로 바꾸세요.)")
+    for path, redo in ((BASE_PATH, "python robot/2_to_base.py를 다시 실행하세요"), (OFFSET_PATH, "5회 측정과 python tools/setup_tools.py offset를 다시 하세요")):
         if not path.exists():
             continue
         try:
@@ -204,7 +204,7 @@ def remove_stale() -> None:
         print(f"지움: {path.name} (옛 T_base_cam.json으로 만든 값입니다. 저장이 끝나면 {redo}.)")
 
 def main_home() -> None:
-    """D6 실습 1 — 지금 로봇 자세를 홈 포즈로 robot.json에 저장한다.
+    """지금 로봇 자세를 홈 포즈로 robot.json에 저장한다.
 
 홈 포즈 = 사진을 찍는 로봇 자세. 카메라는 로봇 손목에 달려 있어(eye-in-hand) 로봇이 움직이면 카메라도 움직인다.
 그래서 사진과 T_base_cam은 같은 로봇 자세(홈 포즈)에서 찍고 계산한 것이어야 한다. 이동은 늘 이 자세에서 시작하고 끝난다.
@@ -217,10 +217,10 @@ T_flange_cam은 카메라 → 플랜지 행렬(mm)이다. 펜던트의 TCP 설�
 
 실행: python tools/setup_tools.py home         연습 로봇이 서 있는 자세로 저장
       python tools/setup_tools.py home real    실제 로봇 (상태만 읽는다. 로봇은 움직이지 않고 펜던트 스크립트도 필요 없다)
-필요: robot.json (연습이면 0_make_sample.py가 만든다. real이면 robot_template.json으로 이 코드가 만든다)
+필요: robot.json (real이면 robot_template.json으로 이 코드가 만든다)
 결과: robot.json의 home_joints_deg, home_tool_pose. eye_in_hand.json이 있고 real이면 T_base_cam.json도
       T_base_cam.json을 새로 저장하기 전에 옛 base_target.json과 offset.json을 지운다. 옛 T_base_cam으로 계산한 자리와 보정값으로 로봇이 가지 않게 2_to_base.py부터 다시 하게 한다
-      그때 intrinsics.json과 D5 빈 작업대 depth(captures/floor_depth.tiff)가 있으면 robot.json의 z_min_mm, workspace_mm도 채운다
+      그때 intrinsics.json과 빈 작업대 depth(captures/floor_depth.tiff)가 있으면 robot.json의 z_min_mm, workspace_mm도 채운다
 연습 실행(인자 없음)은 실제 장비 값 파일(practice가 false인 robot.json)을 덮어쓰지 않는다. 화면에 읽은 값만 보여 준다.
     """
     if sys.argv[1:] not in ([], ["real"]):
@@ -303,7 +303,7 @@ def _charuco_points(gray: np.ndarray, board: dict) -> tuple[np.ndarray, np.ndarr
 
 
 def _pose_matrix(flange_pose) -> np.ndarray:
-    """플랜지 자세 [x, y, z, rx, ry, rz] → 4×4 T_base_flange. D6 setup_tools.py home의 pose_matrix를 그대로 쓴다."""
+    """플랜지 자세 [x, y, z, rx, ry, rz] → 4×4 T_base_flange. setup_tools.py home의 pose_matrix를 그대로 쓴다."""
     x, y, z, rx, ry, rz = (float(v) for v in flange_pose)
     return pose_matrix(robot_io.Pose(x, y, z, (rx, ry, rz)))
 
@@ -416,7 +416,7 @@ def _rz(deg: float) -> np.ndarray:
 
 def _joint6(pairs: list[dict]) -> list[float]:
     if any(len(p.get("joints_deg") or ()) != 6 for p in pairs):
-        raise ValueError("손목 카메라 보정에는 쌍마다 관절 각도 6개(joints_deg)가 필요합니다. D6에서 python tools/setup_tools.py handeye real로 찍은 쌍을 쓰세요.")
+        raise ValueError("손목 카메라 보정에는 쌍마다 관절 각도 6개(joints_deg)가 필요합니다. python tools/setup_tools.py handeye real로 찍은 쌍을 쓰세요.")
     return [float(p["joints_deg"][5]) for p in pairs]
 
 
@@ -657,7 +657,7 @@ def shoot_pairs(board: dict) -> None:
 
 
 def main_handeye() -> None:
-    """D6 손-눈 보정 — 손목 카메라가 로봇의 어디에 어떤 방향으로 달렸는지 구해 eye_in_hand.json으로 저장한다.
+    """손-눈 보정 — 손목 카메라가 로봇의 어디에 어떤 방향으로 달렸는지 구해 eye_in_hand.json으로 저장한다.
 
 카메라나 그리퍼를 다시 달았으면 카메라 위치가 바뀌어 옛 eye_in_hand.json을 쓰지 못한다. 그때 이 코드로 다시 구한다.
 보정 보드(ChArUco나 체스보드)를 작업대에 놓고 움직이지 않게 한 뒤, 펜던트로 로봇 자세를 바꿔 가며 보드를 찍는다.
@@ -701,11 +701,11 @@ SAVE_PATH = Path("config/intrinsics.json")
 
 
 def main_intrinsics() -> None:
-    """D6 실습 1 — 실제 Mech-Eye에서 내부 파라미터(fx, fy, cx, cy)를 읽어 intrinsics.json에 저장한다.
+    """실제 Mech-Eye에서 내부 파라미터(fx, fy, cx, cy)를 읽어 intrinsics.json에 저장한다.
 
 실행: python tools/setup_tools.py intrinsics   (조에서 1명. 만든 파일을 조원에게 나눈다)
 depth map의 내부 파라미터(depth camera matrix)를 쓴다. Z와 (u, v)가 depth map 기준이기 때문이다.
-D2부터 컬러와 depth map의 픽셀 위치가 서로 맞는다고 가정한다.
+컬러와 depth map의 픽셀 위치가 서로 맞는다고 가정한다.
 결과: intrinsics.json
     """
     from mecheye.area_scan_3d_camera import Camera, CameraIntrinsics
@@ -743,19 +743,19 @@ def read_old() -> dict | None:
 
 
 def main_place() -> None:
-    """D7 실습 1 — 놓을 곳에 둔 물체의 베이스 좌표(base_target.json)를 place.json으로 저장한다.
+    """놓을 곳에 둔 물체의 베이스 좌표(base_target.json)를 place.json으로 저장한다.
 
 실행: python tools/setup_tools.py place          공통 놓을 곳으로 저장한다(place.json의 x_mm, y_mm, z_mm)
       python tools/setup_tools.py place class    그 물체의 클래스(base_target.json의 name) 전용 놓을 곳으로 저장한다(place.json의 by_class)
 순서: 물체를 놓을 곳에 둔다 → python camera/find_cylinder.py → python tools/setup_tools.py place 또는 python tools/setup_tools.py place class
-저장한 뒤에는 물체를 집을 자리로 옮기고 D5, D6을 다시 실행한다. 그래야 base_target.json이 집을 자리가 된다.
+저장한 뒤에는 물체를 집을 자리로 옮기고 촬영과 좌표 변환을 다시 실행한다. 그래야 base_target.json이 집을 자리가 된다.
 놓을 곳은 카메라 화면 안이어야 한다. class로 저장한 자리는 그 클래스의 물체만 간다. 다른 클래스는 공통 놓을 곳으로 간다.
     """
     if sys.argv[1:] not in ([], ["class"]):
         raise SystemExit("인자는 없거나 class 하나다. 공통 놓을 곳은 python tools/setup_tools.py place, 클래스 전용은 python tools/setup_tools.py place class")
     by_class = sys.argv[1:] == ["class"]
     if not BASE_PATH.exists():
-        raise SystemExit("base_target.json이 없습니다. 물체를 놓을 곳에 두고 D5, D6을 먼저 실행하세요.")
+        raise SystemExit("base_target.json이 없습니다. 물체를 놓을 곳에 두고 촬영과 좌표 변환을 먼저 실행하세요.")
     base = json.loads(BASE_PATH.read_text(encoding="utf-8"))
     practice = base.get("practice") is not False
     old = read_old()
@@ -855,7 +855,7 @@ def move_old_files() -> None:
 
 
 def main_robot() -> None:
-    """D8 실제 장비 준비 — dice_pick에서 원통을 집을 때 쓴 값으로 실제 장비 파일을 만든다.
+    """실제 장비 준비 — dice_pick에서 원통을 집을 때 쓴 값으로 실제 장비 파일을 만든다.
 
 실행: python tools/setup_tools.py robot
 로봇을 촬영 자세(dice_pick의 cycle이 끝난 자세)에 두고 실행한다. 지금 자세가 홈 포즈가 된다.
@@ -916,21 +916,21 @@ def load_offset(real: bool) -> dict:
     if not all(isinstance(data.get(k), (int, float)) for k in ("dx_mm", "dy_mm")):
         raise SystemExit("offset.json의 dx_mm, dy_mm가 숫자가 아닙니다. setup_tools.py offset를 다시 실행하세요.")
     if real and data.get("practice") is not False:
-        raise SystemExit("offset.json이 연습 값입니다. 실습 4의 자로 잰 5회로 python tools/setup_tools.py offset를 실행해 실제 장비 값을 만드세요.")
+        raise SystemExit("offset.json이 연습 값입니다. 자로 잰 5회로 python tools/setup_tools.py offset를 실행해 실제 장비 값을 만드세요.")
     return data
 
 
 def main_move() -> None:
-    """D6 실습 3, 4 — base_target.json의 물체 중심 위 띄우는 높이로 끝단을 보낸다. 내려가서 집지 않는다.
+    """base_target.json의 물체 중심 위 띄우는 높이로 끝단을 보낸다. 내려가서 집지 않는다.
 
 실행: python tools/setup_tools.py move         연습 로봇 (화면 출력만. 아무것도 움직이지 않는다)
       python tools/setup_tools.py move real    실제 로봇 HCR-3A (강사와 함께, 비상정지 버튼 옆에 한 사람)
-      real 뒤에 하나를 더 붙이면 이동 종류가 바뀐다(실습 4, 5). 연습 로봇도 같다.
+      real 뒤에 하나를 더 붙이면 이동 종류가 바뀐다. 연습 로봇도 같다.
         repeat   같은 자리로 다시 이동 (같은 base_target.json, 반복했을 때 흔들리는 정도)
         low      띄우는 높이를 50 mm로 낮춰 이동 (높이에 따라 ΔX, ΔY가 달라지는지)
         offset   offset.json의 dx_mm, dy_mm를 목표 X, Y에 더해 이동 (setup_tools.py offset가 만든 보정값)
 - 이동은 robot_io.move_to 한 곳을 거친다. 이동 전 검사에 실패하면 출발하지 않는다. 제한 시간 초과는 실제 정지를 보장하지 않는다
-- 연습 파일(0_make_sample.py가 만든 것)로 계산한 base_target.json으로는 실제 로봇을 움직이지 않는다
+- 연습 파일로 계산한 base_target.json으로는 실제 로봇을 움직이지 않는다
 필요: base_target.json (2_to_base.py), robot.json(setup_tools.py home가 홈 포즈를 저장한 것)
 흐름: 홈 포즈에서 시작(아니면 홈으로 돌려놓고 멈춘다) → 물체 위로 이동 → 자로 잰 뒤 Enter → 곧게 올린 뒤 홈 포즈로 관절 이동
       사진은 로봇이 홈 포즈에 있을 때 찍는다(카메라가 손목에 달려 있어 자세가 다르면 카메라 위치도 다르다). 그래서 시작도 홈이어야 하고, 끝나면 다시 홈에 서 있어야 다음 사진을 찍을 수 있다
@@ -962,7 +962,7 @@ def main_move() -> None:
         robot_io.require_home(robot, limits)  # 홈이 아니었으면 그 사이 찍은 사진은 쓰지 못한다
         robot_io.move_to(robot, limits, pose, SPEED_MM_S)
         append_log(real, base["name"], pose, clearance, kind)
-        print("도착. 끝단 바로 아래와 물체 중심 표시 사이를 자로 잰다(실습 4).")
+        print("도착. 끝단 바로 아래와 물체 중심 표시 사이를 자로 잰다.")
         if real:
             input("자로 잰 뒤 Enter를 누르면 홈 포즈로 돌아갑니다(관절 이동) > ")
         else:
@@ -975,14 +975,13 @@ def main_move() -> None:
         robot.close()
 
 
-# 실습 4: 5회 오차(mm). 끝단 바로 아래 위치 − 물체 중심 + 표시를 자로 잰다. 부호는 작업대의 베이스 +X, +Y 화살표 기준.
+# 5회 오차(mm). 끝단 바로 아래 위치 − 물체 중심 + 표시를 자로 잰다. 부호는 작업대의 베이스 +X, +Y 화살표 기준.
 # 회 순서대로 5개씩 넣는다. 예: [4.5, 5.0, 3.8, 6.1, 4.9]
 ERROR_DX_MM = [None, None, None, None, None]
 ERROR_DY_MM = [None, None, None, None, None]
 MM_ERROR_PATH = Path("captures") / "mm_error.json"
 RULER_STEP_MM = 0.5  # 자 눈금. 보정으로 줄어드는 양이 이보다 작으면 보정 이동 뒤 차이를 자로 읽기 어렵다
-CHAIN_PATHS = {"D2": Path("captures/mm_error_d2.json"), "D5": Path("captures/mm_error_d5.json")}
-# 연습 값: D5 연습 장면 0~4번의 베이스 X, Y와 가상의 ΔX, ΔY(mm). 자로 잰 값이 아니다
+# 연습 값: 연습 장면 0~4번의 베이스 X, Y와 가상의 ΔX, ΔY(mm). 자로 잰 값이 아니다
 SAMPLE_XY = [(423.8, -34.4), (457.5, -39.1), (463.3, -47.8), (512.0, 59.0), (484.0, 74.4)]
 SAMPLE_DX = [3.2, 3.0, 5.0, 5.8, 5.6]
 SAMPLE_DY = [2.3, 0.0, 1.2, -1.5, 1.2]
@@ -1010,7 +1009,7 @@ def trials(sample: bool) -> tuple[list[str], list[float], list[float]]:
     moves = trial_moves()[-5:]
     values = ERROR_DX_MM + ERROR_DY_MM
     if len(moves) < 5 or any(v is None for v in values):
-        raise SystemExit(f"실습 4의 5회 이동(move_log.csv, 지금 {len(moves)}회)과 setup_tools.py의 ERROR_DX_MM, ERROR_DY_MM 5개씩이 먼저 필요합니다. 연습은 python tools/setup_tools.py offset sample")
+        raise SystemExit(f"5회 이동(move_log.csv, 지금 {len(moves)}회)과 setup_tools.py의 ERROR_DX_MM, ERROR_DY_MM 5개씩이 먼저 필요합니다. 연습은 python tools/setup_tools.py offset sample")
     names = [f"회{i + 1} {m['name']} (X {float(m['x_mm']):.0f}, Y {float(m['y_mm']):.0f})" for i, m in enumerate(moves)]
     return names, ERROR_DX_MM, ERROR_DY_MM
 
@@ -1019,7 +1018,6 @@ def write_files(names: list[str], dx: list[float], dy: list[float], practice: bo
     dist = [math.hypot(a, b) for a, b in zip(dx, dy)]
     rows = [{"name": n, "measured_mm": round(d, 2), "reference_mm": 0.0, "error_mm": round(d, 2)} for n, d in zip(names, dist)]
     summary = {
-        "day": "D6",
         "what": "끝단을 물체 중심 위로 보낸 5회, 끝단 바로 아래와 물체 중심 표시 사이 거리(자로 잰 ΔX, ΔY의 √합). 기준은 0 mm",
         "unit": "mm",
         "practice": practice,
@@ -1045,26 +1043,13 @@ def show_expected(dx: list[float], dy: list[float], dist: list[float]) -> None:
         print(f"보정으로 줄어드는 평균 거리가 자 눈금 {RULER_STEP_MM:g} mm보다 작다. 보정 이동 뒤 차이를 자로 읽기 어렵다.")
 
 
-def show_chain() -> None:
-    """D2, D5가 남긴 mm 오차 파일의 평균·최대를 나란히 보여 준다. 오차 사슬 표를 채우는 값이다."""
-    for day, path in CHAIN_PATHS.items():
-        if not path.exists() and (path.parent / "sample" / path.name).exists():
-            path = path.parent / "sample" / path.name  # D2 연습 값은 captures/sample/에 있다
-        if not path.exists():
-            print(f"{day} 오차 파일({path.as_posix()})이 없어 비교하지 않는다.")
-            continue
-        data = json.loads(path.read_text(encoding="utf-8"))
-        print(f"{day}: {data.get('what')} — 평균 {data.get('mean_abs_mm')} mm, 최대 {data.get('max_abs_mm')} mm (연습 값: {data.get('practice')})")
-
-
 def main_offset() -> None:
-    """D6 실습 5 — 자로 잰 5회 ΔX, ΔY로 오차 파일 captures/mm_error.json과 보정값 offset.json을 만든다. D7 이후가 offset.json을 읽는다.
+    """자로 잰 5회 ΔX, ΔY로 오차 파일 captures/mm_error.json과 보정값 offset.json을 만든다. 경로를 만들 때 offset.json을 읽는다.
 
 실행: python tools/setup_tools.py offset          setup_tools.py의 ERROR_DX_MM, ERROR_DY_MM와 captures/move_log.csv의 실제 장비 이동 5회로 만든다
       python tools/setup_tools.py offset sample   연습 값으로 만든다. 결과에 practice true가 붙는다
 ΔX, ΔY는 끝단 − 물체 중심이다. 평균이 +4.5 mm면 끝단이 +X 쪽으로 치우친 것이라 목표를 −4.5 mm 옮겨야 한다.
 결과: captures/mm_error.json (5회 각각의 거리, 평균, 최대), offset.json (dx_mm, dy_mm: 목표에 더할 값)
-captures/mm_error_d2.json, captures/mm_error_d5.json이 있으면 D2 높이 오차, D5 위치 오차와 나란히 보여 준다.
     """
     if sys.argv[1:] not in ([], ["sample"]):
         raise SystemExit("인자는 없거나 sample 하나다. python tools/setup_tools.py offset 또는 python tools/setup_tools.py offset sample")
@@ -1074,7 +1059,6 @@ captures/mm_error_d2.json, captures/mm_error_d5.json이 있으면 D2 높이 오�
     names, dx, dy = trials(sample)
     dist = write_files(names, dx, dy, sample)
     show_expected(dx, dy, dist)
-    show_chain()
 
 
 def main_floor() -> None:

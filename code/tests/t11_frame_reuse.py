@@ -1,4 +1,4 @@
-"""합성 depth로 D9 메모리 경로와 D8 파일 경로의 그리퍼 입력을 비교한다."""
+"""합성 depth로 메모리 경로와 파일 경로의 그리퍼 입력을 비교한다."""
 
 import sys
 from pathlib import Path
@@ -78,7 +78,7 @@ def main() -> None:
         np.testing.assert_array_equal(frame["scene"][1], disk_mask)
         grasp_check.check(*physical)
 
-    print("한 번 투영·평면 맞춤, 메모리 그리퍼 검사와 D8 파일 결과 일치")
+    print("한 번 투영·평면 맞춤, 메모리 그리퍼 검사와 파일 결과 일치")
 
 
 if __name__ == "__main__":

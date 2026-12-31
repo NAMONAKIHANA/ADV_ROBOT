@@ -1,4 +1,4 @@
-"""D9 디지털 트윈 — 깊이 포인트클라우드 기반 독립 물체/장애물 추출 및 수동 장애물·매크로 저장소.
+"""디지털 트윈 — 깊이 포인트클라우드 기반 독립 물체/장애물 추출 및 수동 장애물·매크로 저장소.
 
 - `find_cylinder.py`나 `pick_engine.py`를 수정하지 않고 작업자 트윈용 장면을 분할한다.
 - 작업 범위 XY + 80 mm 여유 영역에서 높이 > 10 mm, 면적 >= 150 mm² 클러스터를 추출한다.
@@ -56,7 +56,7 @@ def _load_module(path: Path, prefix: str, extra_sys_paths: tuple[Path, ...] = ()
         p_str = str(p.resolve())
         if p_str not in sys.path:
             sys.path.insert(0, p_str)
-    name = f"_d9_tobs_{prefix}_{abs(hash(key))}"
+    name = f"_adv_tobs_{prefix}_{abs(hash(key))}"
     spec = importlib.util.spec_from_file_location(name, key)
     if spec is None or spec.loader is None:
         raise ImportError(f"모듈을 불러올 수 없습니다: {key}")

@@ -14,8 +14,8 @@ const CAMERA_SETUP_LABEL = {
   eye_in_hand: "손목 카메라 (Eye-in-Hand)",
 };
 const STAGE_NAMES = ["촬영", "검출", "좌표변환", "경로", "동작"];
-const VALID_ROLES = ["operator", "engineer", "manager"];
-const ROLE_STORAGE_KEY = "d9_role";
+const VALID_ROLES = ["operator", "manager"];
+const ROLE_STORAGE_KEY = "adv_role";
 
 const state = {
   real: false,
@@ -175,6 +175,42 @@ function setRole(role, persist = true) {
   window.dispatchEvent(new CustomEvent("role-changed", { detail: { role: next } }));
 }
 
+function setSubtab(view, name) {
+  document.querySelectorAll(`[data-subtab^="${view}:"]`).forEach((btn) => {
+    const active = btn.dataset.subtab === `${view}:${name}`;
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+    btn.tabIndex = active ? 0 : -1;
+  });
+  document.querySelectorAll(`[data-subpane^="${view}:"]`).forEach((pane) => { pane.hidden = pane.dataset.subpane !== `${view}:${name}`; });
+  document.querySelectorAll("[data-subgroup]").forEach((group) => { group.hidden = !group.querySelector("[data-subpane]:not([hidden])"); });
+  window.dispatchEvent(new CustomEvent("subtab-changed", { detail: { view, name } }));
+}
+
+function wireSubtabs() {
+  document.querySelectorAll(".sub-tabs").forEach((bar) => {
+    const tabs = Array.from(bar.querySelectorAll("[data-subtab]"));
+    const open = (btn) => setSubtab(...btn.dataset.subtab.split(":"));
+    tabs.forEach((btn, i) => {
+      btn.addEventListener("click", () => open(btn));
+      btn.addEventListener("keydown", (ev) => {
+        const after = (i + 1) % tabs.length;
+        const before = (i - 1 + tabs.length) % tabs.length;
+        const next = { ArrowRight: after, ArrowDown: after, ArrowLeft: before, ArrowUp: before, Home: 0, End: tabs.length - 1 }[ev.key];
+        if (next === undefined) return;
+        ev.preventDefault();
+        tabs[next].focus();
+        open(tabs[next]);
+      });
+    });
+  });
+}
+
+function showCount(selector, count) {
+  const badge = $(selector);
+  badge.textContent = String(count);
+  badge.hidden = !count;
+}
+
 function updateCameraSetupBadge(setup) {
   const badge = $("#camera-setup-badge");
   if (!badge) return;
@@ -225,8 +261,14 @@ function showLink(selector, name, on, status) {
   if (label && label.textContent !== text) label.textContent = text;
 }
 
+function stepsChanged() {
+  window.dispatchEvent(new Event("steps-changed"));
+}
+
 async function watchLink() {
   const data = await api("/api/link");
+  state.link = data;
+  stepsChanged();
   const word = (on) => (!data.ok ? "미확인" : on ? "연결됨" : "미연결");
   showLink("#link-robot", "로봇", data.robot, word(data.robot));
   showLink("#link-camera", "카메라", data.camera, word(data.camera));
@@ -236,7 +278,7 @@ async function watchLink() {
 
 function checkItem(item) {
   const status = el("span", { className: `status ${item.status}` }, icon(STATUS_ICON[item.status]), STATUS_TEXT[item.status]);
-  const summary = el("summary", {}, status, el("span", { className: "check-title", textContent: `${item.id} ${item.title}` }), el("span", { className: "check-day", textContent: item.day }));
+  const summary = el("summary", {}, status, el("span", { className: "check-title", textContent: `${item.id} ${item.title}` }));
   const body = el("div", { className: "check-body" }, el("p", {}, ...withCode(item.reason)));
   if (item.fix) body.append(el("p", { className: "fix" }, "고치기: ", ...withCode(item.fix)));
   const details = el("details", { className: `check ${item.status}`, open: item.status !== "ok" }, summary, body);
@@ -250,8 +292,12 @@ async function loadReadiness() {
   if (!data.items) {
     summary.textContent = "점검 읽기 실패";
     summary.title = `준비 점검을 읽지 못했습니다: ${data.reason}`;
+    state.ready = data;
+    stepsChanged();
     return;
   }
+  state.ready = data;
+  stepsChanged();
   const warned = data.items.filter((i) => i.status === "warn").length;
   state.readyFailed = data.failed;
   state.readyProblems = data.items.filter((i) => i.status === "fail").map((i) => `${i.id} ${i.title}: ${i.reason}`);
@@ -318,7 +364,7 @@ function showStages(stages) {
   for (const s of stages) setStage(s.name, s.ok ? "ok" : "fail", s.ok ? (s.seconds ? `${s.seconds} s` : "통과") : "멈춤");
 }
 
-// ---------- 집어 옮기기 (엔지니어 뷰) ----------
+// ---------- 시험 점검 ----------
 
 function fmt(value, digits = 1) {
   return typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "—";
@@ -435,11 +481,18 @@ function clearFrame(caption) {
   resetStages();
 }
 
+function keepTrial() {
+  const box = $("#notice");
+  state.trial = { kind: ["fail", "warn"].find((kind) => box.classList.contains(kind)) || "ok", text: $(".notice-title", box).textContent };
+  stepsChanged();
+}
+
 async function prepare() {
   clearFrame("촬영 결과를 기다리는 중입니다.");
   setStage("촬영", "run", state.captureNeedsEnter ? "터미널에서 Enter" : "촬영 중");
   const data = await busy(state.captureNeedsEnter ? "앱을 띄운 터미널에서 Enter를 누르면 찍습니다." : "촬영 → 검출 → 좌표 → 경로를 차례로 하는 중", () => api("/api/prepare", {}));
   prepared(data);
+  keepTrial();
   twinChanged();
 }
 
@@ -467,6 +520,7 @@ async function go() {
   const data = await busy("로봇이 움직이는 중 — 멈추려면 펜던트 비상정지", () => api("/api/execute", { token: p.token, confirm: true, estop_ok: true }));
   $("#moving").hidden = true;
   executed(data);
+  keepTrial();
 }
 
 function executed(data) {
@@ -477,7 +531,7 @@ function executed(data) {
   const box = $("#notice");
   if (data.ok) {
     showRunTiming(data);
-    setStage("동작", "ok", typeof data.execute_s === "number" ? `${data.execute_s} s` : "완주");
+    setStage("동작", "ok", typeof data.execute_s === "number" ? `${data.execute_s} s` : "성공");
     $("#moved").textContent = data.moved;
     notice(box, data.log_warning ? "warn" : "ok", `옮겼습니다 (${data.moved}개째)`,
       `「${data.slot.name}」 자리에 놓고 원위치로 돌아왔습니다. 전체 ${data.total_s}초. 다음 물체는 「촬영」을 누르세요.${data.log_warning ? ` ${data.log_warning}` : ""}`);
@@ -599,7 +653,7 @@ async function runTest(name) {
   }
 }
 
-// ---------- 관리자 요약 ----------
+// ---------- 전체 누적 기록 ----------
 
 function mgrCard(label, value, sub = "", tone = "") {
   const cls = tone ? `mgr-card ${tone}` : "mgr-card";
@@ -611,6 +665,8 @@ function mgrCard(label, value, sub = "", tone = "") {
     sub ? el("span", { className: "mgr-sub", textContent: sub }) : null,
   );
 }
+
+const resultText = (result) => (result === "완주" ? "성공" : result);
 
 async function loadManagerSummary() {
   const cards = $("#manager-summary-cards");
@@ -626,19 +682,19 @@ async function loadManagerSummary() {
   const classCard = el(
     "article",
     { className: "mgr-card" },
-    el("span", { className: "mgr-label", textContent: "물체별 완주 (demo_log)" }),
+    el("span", { className: "mgr-label", textContent: "물체별 성공 (demo_log)" }),
     byClassEntries.length
       ? el("div", { className: "mgr-chips" }, ...byClassEntries.map(([name, count]) => el("span", { className: "mgr-chip", textContent: `${name} ${count}건` })))
-      : el("span", { className: "mgr-sub", textContent: "완주 기록이 아직 없습니다." }),
+      : el("span", { className: "mgr-sub", textContent: "성공한 기록이 아직 없습니다." }),
   );
   const modeLabel = data.mode === "real" ? "실제 장비 모드" : "시뮬레이션 모드";
   const avgDemo = typeof data.demo_avg_total_s === "number" ? `${fmt(data.demo_avg_total_s, 2)} s` : "—";
   const avgApp = typeof data.app_avg_actual_s === "number" ? `${fmt(data.app_avg_actual_s, 2)} s` : "—";
   cards.replaceChildren(
     mgrCard("현재 세션 이동", `${data.moved ?? 0}개`, modeLabel, "ok"),
-    mgrCard("시연 총 실행 (demo_log)", `${data.demo_total ?? 0}회`, `완주 ${data.demo_completed ?? 0} · 실패 ${data.demo_failed ?? 0}`, (data.demo_failed || 0) > 0 ? "warn" : "ok"),
-    mgrCard("시연 평균 전체 시간", avgDemo, "완주 회차 기준"),
-    mgrCard("앱 경로 실행 (app_log)", `${data.app_total ?? 0}회`, `완주 ${data.app_completed ?? 0} · 실패 ${data.app_failed ?? 0}`, (data.app_failed || 0) > 0 ? "warn" : "ok"),
+    mgrCard("시연 총 실행 (demo_log)", `${data.demo_total ?? 0}회`, `성공 ${data.demo_completed ?? 0} · 실패 ${data.demo_failed ?? 0}`, (data.demo_failed || 0) > 0 ? "warn" : "ok"),
+    mgrCard("시연 평균 전체 시간", avgDemo, "성공 회차 기준"),
+    mgrCard("앱 경로 실행 (app_log)", `${data.app_total ?? 0}회`, `성공 ${data.app_completed ?? 0} · 실패 ${data.app_failed ?? 0}`, (data.app_failed || 0) > 0 ? "warn" : "ok"),
     mgrCard("앱 평균 실행 시간", avgApp, "실제 이동 시간 기준"),
     classCard,
   );
@@ -652,7 +708,7 @@ async function loadManagerSummary() {
     {},
     el("td", { textContent: row.time || "—" }),
     el("td", { textContent: row.mode || "—" }),
-    el("td", { textContent: row.result || "—" }),
+    el("td", {}, row.result ? el("span", { className: `result-pill ${row.result === "완주" ? "ok" : "fail"}`, textContent: resultText(row.result) }) : "—"),
     el("td", { textContent: row.object || "—" }),
     el("td", { className: "num", textContent: row.total_s ? String(row.total_s) : "—" }),
   )));
@@ -677,9 +733,6 @@ function wireRoleTabs() {
       }
     });
   });
-  document.querySelectorAll("[data-goto-role]").forEach((btn) => {
-    btn.addEventListener("click", () => setRole(btn.dataset.gotoRole));
-  });
 }
 
 function wireSimAutoSync() {
@@ -692,6 +745,7 @@ function wireSimAutoSync() {
 
 function wire() {
   wireRoleTabs();
+  wireSubtabs();
   wireSimAutoSync();
   $("#recheck").addEventListener("click", loadChecks);
   $("#prepare").addEventListener("click", prepare);

@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 
 SHIFTS = (("오전조", 6), ("오후조", 14), ("야간조", 22))
-SOURCES = {"engineer": "엔지니어 실행", "operator": "작업자 3D 실행"}
+SOURCES = {"engineer": "시험 점검", "operator": "작업자 3D 실행"}
 DAY_CHOICES = (7, 30, 90)
 RETRY_WINDOW = timedelta(minutes=10)
 FAIL_STREAK = 3
@@ -155,7 +155,8 @@ def incident_list(root: Path) -> dict:
         if data is not None:
             items.append({"id": name, "time": data["time"], "mode": data["mode"], "source": SOURCES[data["source"]],
                           "object": data.get("object") or "미확인", "reason": data.get("reason") or ""})
-    return {"ok": True, "items": items}
+    last_ok = {run["mode"]: _text(run["when"]) for run in load_runs(root) if run["result"] == "완주"}
+    return {"ok": True, "items": items, "last_ok": last_ok}
 
 
 def incident_image(root: Path, name: str, kind: str) -> bytes | None:

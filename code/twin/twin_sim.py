@@ -1,4 +1,4 @@
-"""D9 디지털 트윈 — 오프라인 시뮬레이션 월드(SimWorld).
+"""디지털 트윈 — 오프라인 시뮬레이션 월드(SimWorld).
 
 - robot_view, robot_io, pick_engine을 읽기 전용으로 사용하여 가상 로봇의 초기 자세·관절값을 계산한다.
 - 가상 작업대의 물체 3개와 자동 장애물 1개를 유지하며, 경로 경유점(apply_waypoint)에 따라 집기·운반·장애물 위 적재를 모사한다.
@@ -118,7 +118,7 @@ def _load_mod(path: Path, tag: str, extra_sys_paths: tuple[Path, ...] = ()) -> M
         ps = str(p.resolve())
         if ps not in sys.path:
             sys.path.insert(0, ps)
-    name = f"_d9_tsim_{tag}_{abs(hash(key))}"
+    name = f"_adv_tsim_{tag}_{abs(hash(key))}"
     spec = importlib.util.spec_from_file_location(name, key)
     if spec is None or spec.loader is None:
         raise ImportError(f"모듈을 불러올 수 없습니다: {key}")

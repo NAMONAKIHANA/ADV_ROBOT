@@ -1,4 +1,4 @@
-"""D6~D8 공용 — 로봇 이동 앞의 안전 검사와 로봇 연결. D7, D8도 이 파일을 그대로 쓴다.
+"""로봇 이동 앞의 안전 검사와 로봇 연결. 모든 스크립트와 앱이 이 파일을 쓴다.
 
 직선 이동은 move_to()에서 1~4번을 먼저 검사한다. 이동 중에는 비상정지와 도착 제한 시간을 확인한다.
   1. 비상정지가 풀려 있는가 (이동 중에도 계속 본다)
@@ -9,7 +9,7 @@
      (실제 로봇은 이동 중에 정지 명령을 받지 못한다. 이동 중 정지는 펜던트 비상정지로 한다)
 안전값은 robot.json에서 읽는다. 값이 하나라도 비어 있으면 움직이지 않는다.
 홈 포즈: 카메라는 로봇 손목에 달려 있다. 사진은 로봇이 늘 같은 자세(홈 포즈)에 있을 때 찍는다(고정 카메라를 설치한 뒤에는 팔이 화면에 들어오지 않게 비켜 선 자세). 관절값과 끝단 자세를
-robot.json의 home_joints_deg, home_tool_pose에 둔다(D6 setup_tools.py home가 쓴다). robot.json에 travel_z_mm(손가락 끝 이동 높이)이 있으면(D8 tools/setup_tools.py robot)
+robot.json의 home_joints_deg, home_tool_pose에 둔다(setup_tools.py home가 쓴다). robot.json에 travel_z_mm(손가락 끝 이동 높이)이 있으면(tools/setup_tools.py robot)
 move_home()은 그 높이까지 곧게 올린 뒤 저장한 끝단 자세로 직선 이동한다. dice_pick/1의 펜던트 스크립트에는 move_joint가 없기 때문이다. 아니면 저장한 관절값으로
 관절 이동한다. 직선 이동이 아니라서 작업 범위 검사 대신 관절값 비교로 도착을 확인한다.
 그리퍼 길이: 펜던트의 TCP(끝단 위치 설정)는 0으로 두어 로봇이 보고·받는 자세는 플랜지 자세다. robot.json의
@@ -17,7 +17,7 @@ tool_offset_mm(플랜지 → 손가락 끝, 도구 Z축 방향 mm, 없으면 0)�
 robot.tool_pose()와 home_tool_pose는 플랜지 자세 그대로다(보정 보드도 플랜지에 단다).
 - FakeRobot: 연습 로봇. 이동 명령을 화면에 출력만 하고 바로 도착한 것으로 본다
 - RealRobot: 실제 HCR-3A. 실제 로봇 API를 부르는 곳은 이 클래스 하나뿐이다
-연습 robot.json(0_make_sample.py가 만든 것, "practice": true)으로는 RealRobot에 연결하지 않는다.
+연습 robot.json("practice": true)으로는 RealRobot에 연결하지 않는다.
 """
 
 import json
@@ -102,30 +102,30 @@ PRACTICE_HOME_JOINTS = (0.0, -90.0, 90.0, -90.0, -90.0, 0.0)
 def _number(data: dict, key: str) -> float:
     value = data.get(key)
     if not isinstance(value, (int, float)) or isinstance(value, bool):
-        raise SystemExit(f"robot.json의 {key}가 비어 있거나 숫자가 아닙니다. 값을 추측해 넣지 말고 python tools/setup_tools.py home real을 다시 실행하세요(연습이면 python 0_make_sample.py).")
+        raise SystemExit(f"robot.json의 {key}가 비어 있거나 숫자가 아닙니다. 값을 추측해 넣지 말고 python tools/setup_tools.py home real을 다시 실행하세요.")
     return float(value)
 
 
 def load_limits(path: Path = ROBOT_PATH) -> Limits:
     """robot.json을 읽는다. 없거나 값이 비어 있으면 멈춘다."""
     if not path.exists():
-        raise SystemExit("robot.json이 없습니다. 연습이면 0_make_sample.py를 실행하고, 실제 로봇이면 강사의 파일을 받으세요.")
+        raise SystemExit("robot.json이 없습니다. 로봇을 홈 포즈에 두고 python tools/setup_tools.py home real을 실행하세요.")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
-        raise SystemExit(f"{path.as_posix()}이 깨져 있습니다. 파일을 지운 뒤 연습이면 python 0_make_sample.py를 다시 실행하고, 실제 장비면 python tools/setup_tools.py home real을 다시 실행하세요.") from None
+        raise SystemExit(f"{path.as_posix()}이 깨져 있습니다. 파일을 지운 뒤 python tools/setup_tools.py home real을 다시 실행하세요.") from None
     box = data.get("workspace_mm") or {}
     workspace = []
     for axis in ("x", "y", "z"):
         pair = box.get(axis)
         if not (isinstance(pair, list) and len(pair) == 2 and all(isinstance(a, (int, float)) for a in pair)):
-            raise SystemExit(f"robot.json의 workspace_mm.{axis}가 비어 있습니다. 값을 추측해 넣지 말고 python tools/setup_tools.py home real을 다시 실행하세요(연습이면 python 0_make_sample.py).")
+            raise SystemExit(f"robot.json의 workspace_mm.{axis}가 비어 있습니다. 값을 추측해 넣지 말고 python tools/setup_tools.py home real을 다시 실행하세요.")
         if pair[0] >= pair[1]:
             raise SystemExit(f"robot.json의 workspace_mm.{axis}는 [최소, 최대] 순서여야 합니다: {pair}")
         workspace.append((float(pair[0]), float(pair[1])))
     rotation = data.get("tool_rotation_deg")
     if not (isinstance(rotation, list) and len(rotation) == 3 and all(isinstance(a, (int, float)) for a in rotation)):
-        raise SystemExit("robot.json의 tool_rotation_deg가 비어 있습니다. 값을 추측해 넣지 말고 python tools/setup_tools.py home real을 다시 실행하세요(연습이면 python 0_make_sample.py).")
+        raise SystemExit("robot.json의 tool_rotation_deg가 비어 있습니다. 값을 추측해 넣지 말고 python tools/setup_tools.py home real을 다시 실행하세요.")
     home_joints, home_pose = _read_home(data)
     offset = data.get("tool_offset_mm", 0.0)
     if not (isinstance(offset, (int, float)) and not isinstance(offset, bool) and offset >= 0):
@@ -161,12 +161,12 @@ def _read_home(data: dict) -> tuple[tuple[float, ...] | None, Pose | None]:
     if joints is None and tool is None:
         return None, None
     if not (_numbers(joints, 6) and _numbers(tool, 6)):
-        raise SystemExit("robot.json의 home_joints_deg(숫자 6개)와 home_tool_pose(x, y, z, rx, ry, rz)는 함께 채우거나 함께 비워야 합니다. D6 setup_tools.py home로 다시 저장하세요.")
+        raise SystemExit("robot.json의 home_joints_deg(숫자 6개)와 home_tool_pose(x, y, z, rx, ry, rz)는 함께 채우거나 함께 비워야 합니다. setup_tools.py home로 다시 저장하세요.")
     return tuple(float(a) for a in joints), Pose(float(tool[0]), float(tool[1]), float(tool[2]), (float(tool[3]), float(tool[4]), float(tool[5])))
 
 
 def _tool_axis(pose: Pose) -> tuple[float, float, float]:
-    """도구 Z축(플랜지 → 손가락 끝 방향)의 베이스 성분. 자세는 R = Rz @ Ry @ Rx (D6 tools/setup_tools.py home pose_matrix와 같다)의 셋째 열."""
+    """도구 Z축(플랜지 → 손가락 끝 방향)의 베이스 성분. 자세는 R = Rz @ Ry @ Rx (tools/setup_tools.py home pose_matrix와 같다)의 셋째 열."""
     rx, ry, rz = (math.radians(a) for a in pose.rotation_deg)
     return (
         math.cos(rz) * math.sin(ry) * math.cos(rx) + math.sin(rz) * math.sin(rx),
@@ -288,7 +288,7 @@ def require_home(robot: Robot, limits: Limits) -> None:
     if at_home(robot, limits):
         return
     move_home(robot, limits)
-    raise SafetyError("로봇이 홈 포즈가 아니었습니다. 홈 포즈로 돌려놓았으니 D5 촬영부터 다시 하세요. 홈 포즈가 아닐 때 찍은 사진은 쓰지 못합니다.")
+    raise SafetyError("로봇이 홈 포즈가 아니었습니다. 홈 포즈로 돌려놓았으니 촬영부터 다시 하세요. 홈 포즈가 아닐 때 찍은 사진은 쓰지 못합니다.")
 
 
 class FakeRobot:

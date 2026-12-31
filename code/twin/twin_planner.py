@@ -1,6 +1,6 @@
-"""D9 디지털 트윈 — 전신 충돌 검사, 표면 인식 배치 및 작업 범위 내 우회 경로 플래너.
+"""디지털 트윈 — 전신 충돌 검사, 표면 인식 배치 및 작업 범위 내 우회 경로 플래너.
 
-- robot_view, robot_io, grasp_check, gripper_io, pick_engine을 읽기 전용으로 재사용한다.
+- robot_view, robot_io, gripper_tools, pick_engine을 읽기 전용으로 재사용한다.
 - 모든 목표점·경유점·A* 우회 경유점은 robot.json workspace_mm XY·Z 내부(xy_free=False)로 제한된다.
 - 직선 이동(move_linear) 구간만 생성하며, 연속 IK 관절 변화는 JUMP_DEG(10°) 이하를 보장한다.
 - PlanVault는 스레드 안전 일회용 토큰 저장소로, 장애물 변경·재스캔 시 invalidate_all()로 폐기한다.
@@ -65,7 +65,7 @@ def _load_mod(path: Path, tag: str, extra_sys_paths: tuple[Path, ...] = ()) -> M
         ps = str(p.resolve())
         if ps not in sys.path:
             sys.path.insert(0, ps)
-    name = f"_d9_tpl_{tag}_{abs(hash(key))}"
+    name = f"_adv_tpl_{tag}_{abs(hash(key))}"
     spec = importlib.util.spec_from_file_location(name, key)
     if spec is None or spec.loader is None:
         raise ImportError(f"모듈을 불러올 수 없습니다: {key}")

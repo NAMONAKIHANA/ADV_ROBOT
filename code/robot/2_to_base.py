@@ -1,21 +1,20 @@
-"""D6 실습 1, 2 — D5가 찾은 목표 물체를 로봇 베이스 좌표(mm)로 바꿔 base_target.json에 저장한다.
+"""촬영에서 찾은 목표 물체를 로봇 베이스 좌표(mm)로 바꿔 base_target.json에 저장한다.
 
   픽셀 (u, v) + depth Z  →  카메라 좌표 (X, Y, Z)  →  로봇 베이스 좌표 (X, Y, Z)
         내부 파라미터 fx, fy, cx, cy            extrinsic T_base_cam (4×4)
-한 점만 바꾸지 않고, D5 마스크(target_mask.png) 안에서 depth가 있는 픽셀을 모두 같은 식으로 베이스 좌표 점으로 바꾼다.
+한 점만 바꾸지 않고, 마스크(target_mask.png) 안에서 depth가 있는 픽셀을 모두 같은 식으로 베이스 좌표 점으로 바꾼다.
 물체 윗면이 평평하지 않거나(비정형 물체) 카메라가 작업대를 비스듬히 봐도, 베이스 좌표에서는 Z가 곧 높이라 가장 높은 곳을 바로 고를 수 있다.
 실행: python robot/2_to_base.py      (code에서 실행한다)
 연습: python robot/2_to_base.py sample   (captures/sample의 연습 target.json을 읽는다. 결과는 연습 파일(practice true)이 된다)
 필요: target.json과 그것이 가리키는 장면 depth·target_mask.png·floor_depth.tiff, intrinsics.json, T_base_cam.json
-      연습이면 0_make_sample.py가 intrinsics.json과 T_base_cam.json을 만든다.
       실제 장비면 setup_tools.py intrinsics가 intrinsics.json을 만들고, T_base_cam.json은 tools/setup_tools.py home real이 만든다.
 결과: base_target.json
       x_mm, y_mm: 마스크 점들의 베이스 X, Y 중앙값(물체 가운데)
       z_mm: 마스크 점들의 베이스 Z TOP_PCT 백분위(물체의 가장 높은 곳). 끝단은 이보다 위에 세운다
       table_z_mm: 같은 픽셀의 빈 작업대 점들의 베이스 Z 중앙값, height_mm = z_mm − table_z_mm (물체 높이)
       yaw_base_deg: 베이스 XY에서 점들이 가장 길게 퍼진 방향을 X축에서 잰 각도(−90 초과 90 이하, °). 퍼짐 비(spread_ratio, 긴 쪽 / 짧은 쪽)가
-        ROUND_RATIO보다 작으면 둥근 물체로 보고 null이다(D7·D8은 손목을 돌리지 않는다). image_angle_deg는 D5 사진 속 긴 변 각도 그대로다
-      one_point_mm: 예전 방식(D5 중심 (u, v)와 Z 중앙값 한 점)으로 바꾼 베이스 좌표. 점 전체 결과와 비교만 한다
+        ROUND_RATIO보다 작으면 둥근 물체로 보고 null이다(손목을 돌리지 않는다). image_angle_deg는 사진 속 긴 변 각도 그대로다
+      one_point_mm: 예전 방식(중심 (u, v)와 Z 중앙값 한 점)으로 바꾼 베이스 좌표. 점 전체 결과와 비교만 한다
       captures/base_log.csv  (실행할 때마다 한 줄씩 덧붙는다. 검산에 쓴다)
 target.json이 없으면 지난 base_target.json을 지우고 종료 코드 1로 멈춘다.
 """
@@ -29,7 +28,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-PRACTICE_TARGET = len(sys.argv) > 1 and sys.argv[1] == "sample"  # D5 연습 장면의 target.json. 실제 장비 intrinsics.json, T_base_cam.json과 함께 써도 연습 결과로 남는다
+PRACTICE_TARGET = len(sys.argv) > 1 and sys.argv[1] == "sample"  # 연습 장면의 target.json. 실제 장비 intrinsics.json, T_base_cam.json과 함께 써도 연습 결과로 남는다
 TARGET_PATH = Path("captures/sample/target.json") if PRACTICE_TARGET else Path("captures/target.json")
 INTRINSICS_PATH = Path("config/intrinsics.json")
 EXTRINSIC_PATH = Path("config/T_base_cam.json")
@@ -37,7 +36,7 @@ BASE_PATH = Path("captures/base_target.json")
 LOG_PATH = Path("captures") / "base_log.csv"
 TOP_PCT = 95  # 가장 높은 곳 = 마스크 점들의 베이스 Z 이 백분위. 최댓값 대신 95%라 튀는 점 하나에 끌려가지 않는다 [측정 제안]
 ROUND_RATIO = 1.2  # 퍼짐 비(긴 쪽 / 짧은 쪽)가 이보다 작으면 둥근 물체로 보고 방향을 정하지 않는다 [측정 제안]
-H_MIN_MM = 3.0  # 연습 target.json에 mask가 없을 때: 빈 작업대보다 이만큼 넘게 높은 픽셀을 물체로 본다(D3 find_objects와 같은 생각)
+H_MIN_MM = 3.0  # 연습 target.json에 mask가 없을 때: 빈 작업대보다 이만큼 넘게 높은 픽셀을 물체로 본다
 
 
 def read_json(path: Path, how: str) -> dict:
@@ -51,7 +50,7 @@ def read_json(path: Path, how: str) -> dict:
 
 def load_intrinsics(path: Path = INTRINSICS_PATH) -> dict:
     """내부 파라미터 fx, fy, cx, cy (px)."""
-    k = read_json(path, "연습이면 0_make_sample.py, 카메라면 setup_tools.py intrinsics를 실행하세요.")
+    k = read_json(path, "카메라를 연결하고 python tools/setup_tools.py intrinsics를 실행하세요.")
     for key in ("fx", "fy", "cx", "cy"):
         if not isinstance(k.get(key), (int, float)) or k[key] <= 0:
             raise SystemExit(f"intrinsics.json의 {key}가 비어 있거나 0 이하입니다.")
@@ -61,9 +60,9 @@ def load_intrinsics(path: Path = INTRINSICS_PATH) -> dict:
 def load_extrinsic(path: Path = EXTRINSIC_PATH) -> tuple[np.ndarray, bool]:
     """카메라 → 로봇 베이스 4×4 행렬(이동 성분 mm)과 연습 파일 여부.
 
-    T_base_cam.json은 tools/setup_tools.py home real이 만든다(고정 카메라는 카메라 보정 결과. 연습 파일은 0_make_sample.py가 만든다). 파일 모양이 다르면 이 함수만 고친다.
+    T_base_cam.json은 tools/setup_tools.py home real이 만든다(고정 카메라는 카메라 보정 결과). 파일 모양이 다르면 이 함수만 고친다.
     """
-    data = read_json(path, "연습이면 python 0_make_sample.py를 실행하고, 실제 장비면 eye_in_hand.json을 code에 두고 python tools/setup_tools.py home real로 T_base_cam.json을 만드세요.")
+    data = read_json(path, "config/eye_in_hand.json을 만든 뒤 python tools/setup_tools.py home real로 T_base_cam.json을 만드세요.")
     if data.get("practice") is not True and data.get("setup") not in ("eye_to_hand", "eye_in_hand"):  # 어느 보정으로 만들었는지 모르는 파일로 실제 로봇을 움직이지 않게 막는다
         raise SystemExit("T_base_cam.json에 보정 방식(setup)이 없습니다. python tools/setup_tools.py home real로 다시 만드세요.")
     t = np.array(data.get("T_base_cam"), dtype=float)
@@ -120,7 +119,7 @@ def height_mask(depth: np.ndarray, floor: np.ndarray, u: float, v: float) -> np.
     window = labels[max(r - 40, 0) : r + 40, max(c - 40, 0) : c + 40]
     found = np.bincount(window[window > 0].ravel())
     if found.size == 0:
-        raise SystemExit(f"연습 장면 ({u}, {v}) 둘레에 작업대보다 높은 물체가 없습니다. D5에서 python 0_make_sample.py를 다시 실행하세요.")
+        raise SystemExit(f"연습 장면 ({u}, {v}) 둘레에 작업대보다 높은 물체가 없습니다. 연습 장면 파일을 확인하세요.")
     return labels == int(found.argmax())
 
 
@@ -128,7 +127,7 @@ def mask_points(target: dict, k: dict, t_base_cam: np.ndarray) -> tuple[np.ndarr
     """마스크 안에서 depth가 있는 픽셀을 모두 베이스 좌표 점으로 바꾼다. (물체 점 3×N, 같은 픽셀의 빈 작업대 점 3×M)."""
     how = "python camera/find_cylinder.py detect를 다시 실행하세요."
     if "mask" not in target and not PRACTICE_TARGET:
-        raise SystemExit(f"target.json에 mask가 없습니다. 예전 D5 코드로 만든 파일입니다. {how}")
+        raise SystemExit(f"target.json에 mask가 없습니다. 예전 코드로 만든 파일입니다. {how}")
     depth_path = Path(target["depth"])
     depth = read_image(depth_path, how)
     floor = read_image(depth_path.parent / "floor_depth.tiff", "python tools/setup_tools.py floor로 빈 작업대를 먼저 찍으세요.")
@@ -142,7 +141,7 @@ def mask_points(target: dict, k: dict, t_base_cam: np.ndarray) -> tuple[np.ndarr
         v, u = np.nonzero(mask & np.isfinite(d) & (d > 0))  # 빈 픽셀(NaN, 0)은 뺀다
         points.append(camera_to_base(t_base_cam, pixel_to_camera(u, v, d[v, u], k)))
     if points[0].shape[1] == 0:
-        raise SystemExit("마스크 안에 depth가 있는 픽셀이 없습니다. D5 target.png에서 마스크가 물체 위에 있는지 보세요.")
+        raise SystemExit("마스크 안에 depth가 있는 픽셀이 없습니다. target.png에서 마스크가 물체 위에 있는지 보세요.")
     if points[1].shape[1] == 0:
         raise SystemExit("마스크 아래 빈 작업대 depth가 모두 비었습니다. 빈 작업대를 다시 찍으세요(python tools/setup_tools.py floor).")
     return points[0], points[1]
@@ -209,16 +208,16 @@ def main() -> None:
     t_base_cam, practice_ext = load_extrinsic()
     practice_files = [name for name, is_practice in (("intrinsics.json", k.get("practice") is True),
                                                      ("T_base_cam.json", practice_ext),
-                                                     ("D5 연습 장면 target.json", PRACTICE_TARGET)) if is_practice]
+                                                     ("연습 장면 target.json", PRACTICE_TARGET)) if is_practice]
     practice = bool(practice_files)
     print(f"목표 물체: {target['name']}  u {target['u']}  v {target['v']}  Z {target['z_mm']} mm  사진 각도 {target.get('angle_deg')}°")
     if practice:
         print(f"연습 파일로 계산합니다({', '.join(practice_files)}). 실제 로봇에는 쓰지 않습니다.")
 
     p_cam = pixel_to_camera(target["u"], target["v"], target["z_mm"], k)
-    print(f"한 점 (D5 중심과 Z 중앙값) 카메라 좌표 (mm): X {p_cam[0]:7.1f}  Y {p_cam[1]:7.1f}  Z {p_cam[2]:7.1f}")
+    print(f"한 점 (중심과 Z 중앙값) 카메라 좌표 (mm): X {p_cam[0]:7.1f}  Y {p_cam[1]:7.1f}  Z {p_cam[2]:7.1f}")
     p_base = camera_to_base(t_base_cam, p_cam)
-    print(f"한 점 (D5 중심과 Z 중앙값) 베이스 좌표 (mm): X {p_base[0]:7.1f}  Y {p_base[1]:7.1f}  Z {p_base[2]:7.1f}")
+    print(f"한 점 (중심과 Z 중앙값) 베이스 좌표 (mm): X {p_base[0]:7.1f}  Y {p_base[1]:7.1f}  Z {p_base[2]:7.1f}")
 
     obj = summarize(*mask_points(target, k, t_base_cam))
     print(f"점 전체 {obj['points']}개 베이스 좌표 (mm): 가운데 X {obj['x_mm']:7.1f}  Y {obj['y_mm']:7.1f}  가장 높은 곳 Z {obj['z_mm']:7.1f}")

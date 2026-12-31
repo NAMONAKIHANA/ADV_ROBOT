@@ -1,5 +1,5 @@
 ---
-name: D9 Operator Digital Twin HMI
+name: ADV_ROBOT Operator Digital Twin HMI
 description: High-contrast daylight industrial teach-pendant workbench for HCR-3A collaborative robot digital twin operation.
 colors:
   precision-blue: "#0369a1"
@@ -173,13 +173,13 @@ components:
     padding: "0.72rem 1.05rem"
 ---
 
-# Design System: D9 Operator Digital Twin HMI
+# Design System: ADV_ROBOT Operator Digital Twin HMI
 
 ## Overview
 
 **Creative North Star: "The Precision Teach Pendant"**
 
-The D9 Operator Digital Twin HMI treats the browser viewport as a calibrated industrial teach pendant rather than a web document. Built for bright robotics laboratories and shop-floor lighting, the interface pairs a crisp cool-neutral daylight palette with a slim dark-slate command header so the live 3D workcell commands immediate attention. Every control surface is tuned for long-duration desktop and tablet operation: high-contrast typography, exact tabular coordinates, unified 1.75px linear SVG iconography, and unmistakable hardware-inspired safety gates.
+The ADV_ROBOT Operator Digital Twin HMI treats the browser viewport as a calibrated industrial teach pendant rather than a web document. Built for bright robotics laboratories and shop-floor lighting, the interface pairs a crisp cool-neutral daylight palette with a slim dark-slate command header so the live 3D workcell commands immediate attention. Every control surface is tuned for long-duration desktop and tablet operation: high-contrast typography, exact tabular coordinates, unified 1.75px linear SVG iconography, and unmistakable hardware-inspired safety gates.
 
 Rather than burying operators in legacy multi-tier card stacks, decorative eyebrow badges, or explanatory paragraphs, the workbench isolates the active instrument behind three protruding physical index bookmarks (`로봇`, `장애물`, `작업`) docked along the left edge of the right-hand control panel. Simulation agility (`sim`) and physical robot safety (`real`) share the exact same spatial chassis—allowing operators to jog, edit obstacles, preview full-body collision and IK reachability, and confirm final `moveLinear` execution through a permanently anchored bottom interlock bar without hunting across screens.
 
@@ -278,7 +278,7 @@ At tablet and mobile widths (`<= 960px`), the operator workbench transitions smo
 
 ## Elevation & Depth
 
-D9 uses a strict **Hybrid Hairline & Floating-Shadow** depth model. Stationary chrome—the `392px` right sidebar, internal sections, telemetry trays, engineer diagnostic panels, manager KPI cards, and docked mobile toolbars—is completely flat, relying solely on `1px` structural hairlines (`#cbd5e1`, `#dce3eb`, `#e9eef4`) and subtle tonal stepping (`#f4f6f8` → `#f8fafc` → `#ffffff`). Drop shadows are reserved exclusively for elements that physically float above the 3D workcell, protruding edge tabs, modal confirmation dialogs, and live emergency banners.
+The interface uses a strict **Hybrid Hairline & Floating-Shadow** depth model. Stationary chrome—the `392px` right sidebar, internal sections, telemetry trays, engineer diagnostic panels, manager KPI cards, and docked mobile toolbars—is completely flat, relying solely on `1px` structural hairlines (`#cbd5e1`, `#dce3eb`, `#e9eef4`) and subtle tonal stepping (`#f4f6f8` → `#f8fafc` → `#ffffff`). Drop shadows are reserved exclusively for elements that physically float above the 3D workcell, protruding edge tabs, modal confirmation dialogs, and live emergency banners.
 
 ### Shadow Vocabulary
 - **Floating Stage Chrome** (`box-shadow: 0 8px 24px rgba(15, 23, 42, 0.10), 0 2px 6px rgba(15, 23, 42, 0.05)`): Top 3D toolbars, bottom playback capsule, floor IK reachability legend, camera picture-in-picture preview, and borderless fit-content stage toasts on desktop.

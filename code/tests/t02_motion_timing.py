@@ -1,4 +1,4 @@
-"""실장비 없이 D9 동작의 시간 기록과 중단 경로를 확인한다."""
+"""실장비 없이 동작의 시간 기록과 중단 경로를 확인한다."""
 
 import sys
 from pathlib import Path
@@ -73,7 +73,7 @@ def main() -> None:
         assert gripper.disconnect.call_count == 2
         assert io.connect.return_value.close.call_count == 2
 
-    print("D9 motion timings and stop path verified")
+    print("motion timings and stop path verified")
 
 
 if __name__ == "__main__":

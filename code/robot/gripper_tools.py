@@ -1,4 +1,4 @@
-"""D8 — 그리퍼 DO 신호. 실제 그리퍼는 JRT JEGK-4276P(3지 전동 그리퍼)다.
+"""그리퍼 DO 신호. 실제 그리퍼는 JRT JEGK-4276P(3지 전동 그리퍼)다.
 
   grip()     닫기 = 물체를 잡는다. 파지 위치 번호(GRIP_PRESET)의 신호 조합을 켠다
   release()  열기 = 물체를 놓는다. 대기 위치 번호(WAIT_PRESET)의 신호 조합을 켠다
@@ -14,10 +14,10 @@
 - FakeGripper: 연습 그리퍼. 화면에 출력만 한다. 「DO 켬(닫기)·DO 끔(열기)」은 닫기·열기 명령을 줄여 쓴 말이다
 - RealGripper: 실제 HCR-3A 컨트롤러 일반 DO. 로봇과 같은 브리지 연결(robot.set_do)로 켜고 끈다. 펜던트 스크립트는 PC에 한 번만 접속하므로 DO용 연결을 따로 열지 않는다
 - JAW_OPEN_DIAMETER_MM, JAW_THICK_MM, JAW_WIDTH_MM: 턱 치수. 집기 전 검사(gripper_tools.py)가 턱이 내려갈 자리를 정할 때 쓴다. 비우면(None) 실제 장비에서 실행하지 않는다
-- GRIP_DEPTH_MM, JAW_LENGTH_MM: 물체를 집으려고 손가락 끝을 윗면 아래로 내리는 깊이와 그 한계. 1_pick_place.py와 D9 앱이 grasp_check.checked_depth()로 검사한다
+- GRIP_DEPTH_MM, JAW_LENGTH_MM: 물체를 집으려고 손가락 끝을 윗면 아래로 내리는 깊이와 그 한계. 앱이 checked_depth()로 검사한다
 GRIPPER_DOS가 서로 다른 DO 번호 네 개가 아니거나, 위치 번호가 범위 밖이거나, GRIP_WAIT_S가 JEGK_MOVE_S보다 짧거나, robot.json의 tool_offset_mm이 0이면 실제 장비에서 실행하지 않는다.
 
-D8 — 집기 전 검사. 그리퍼(JEGK, 턱 3개)가 내려가기 전에 세 턱이 내려갈 자리가 비었는지, 닫히면서 물체에 먼저 닿는지 D5 장면 depth로 본다.
+집기 전 검사. 그리퍼(JEGK, 턱 3개)가 내려가기 전에 세 턱이 내려갈 자리가 비었는지, 닫히면서 물체에 먼저 닿는지 장면 depth로 본다.
 
   check(...)           걸리면 SystemExit으로 멈추고, 통과하면 화면에 낼 한 줄을 돌려준다
   checked_depth(...)   집는 깊이(GRIP_DEPTH_MM)가 작업대나 턱 받침에 닿는 값이면 SystemExit으로 멈춘다
@@ -28,23 +28,23 @@ D8 — 집기 전 검사. 그리퍼(JEGK, 턱 3개)가 내려가기 전에 세 �
 - 닫히는 길: 턱 자리 안쪽 끝에서 다 닫은 자리(다 닫은 안쪽 지름 ÷ 2)까지, 폭은 턱 폭. 턱은 바깥에서 가운데로 오므라들므로 이 길에서 집는 높이보다 높은 점 중 가장 바깥 점에 먼저 닿는다.
   그 점이 목표 물체 마스크 밖이면 다른 것에 먼저 닿는 것이고, 높은 점이 하나도 없으면 다 닫아도 닿지 않는 것이다. 둘 다 멈춘다. 물체는 움직이지 않는다고 보고 판정한다.
   GRIP_DEPTH_MM이 비어 턱이 물체 위에서 닫힐 때는 닿지 않는 것이 맞으므로 다른 것에 먼저 닿는지만 본다
-- 물체 가운데는 D6 base_target.json의 x_mm, y_mm(offset.json 보정 전)을 쓴다. 사진 속 점들과 같은 좌표라야 하기 때문이다
-- 픽셀 → 카메라 좌표 → 베이스 좌표 식은 D6 2_to_base.py와 같다. 그 파일은 불러올 때 명령줄 인자를 읽어서 여기에 식을 따로 둔다
+- 물체 가운데는 base_target.json의 x_mm, y_mm(offset.json 보정 전)을 쓴다. 사진 속 점들과 같은 좌표라야 하기 때문이다
+- 픽셀 → 카메라 좌표 → 베이스 좌표 식은 2_to_base.py와 같다. 그 파일은 불러올 때 명령줄 인자를 읽어서 여기에 식을 따로 둔다
 - 보지 않는 것: 위치 오차, 팔과 손목이 닿는 곳, 카메라에 보이지 않는 면(가려진 옆면, 튀어나온 부분의 아래, 물체에 가려 depth가 빈 곳에 있는 옆 물체)
 - 통과 줄에 세 턱의 방향을 적는다. JAW_OFFSET_FROM_TOOL_X_DEG가 실물과 다르면 엉뚱한 자리를 본 것이므로 실물 턱과 눈으로 견준다
 - 검사할 때마다 위에서 본 그림(XY 평면)을 captures/grasp_check.png에 남긴다. 턱 자리 네모가 초록이면 비었고 빨강이면 걸렸다. 닫히는 길 선이 빨강이면 그 턱은 물체에 먼저 닿지 않는다
-실행: 단독 실행 없음. 1_pick_place.py real과 D9 시연 앱(pick_engine.py)이 부른다
+실행: 단독 실행 없음. 시연 앱(pick_engine.py)이 부른다
 읽는 파일(code_dir 기준): target.json과 그 안의 depth·mask 경로, intrinsics.json, T_base_cam.json
 쓰는 파일(code_dir 기준): captures/grasp_check.png
 
-D9 디지털 트윈 — 집는 자리와 놓는 자리에서 세 턱이 내려갈 곳, 닿을 곳을 물체 bbox로 계산한다. 그림용이고 로봇을 움직이거나 막지 않는다.
+디지털 트윈 — 집는 자리와 놓는 자리에서 세 턱이 내려갈 곳, 닿을 곳을 물체 bbox로 계산한다. 그림용이고 로봇을 움직이거나 막지 않는다.
 
   target_box(...)   목표 물체 마스크를 감싼 가장 작은 회전 사각형을 베이스 좌표(mm)로 바꾼 것
   jaw_spots(...)    세 턱의 방향, 안쪽 면이 물체에 닿는 거리, 상태
   grasp(...)        경로 2번(집는 높이)과 5번(놓는 높이)의 물체 bbox와 세 턱
 - 상태: ok 닿는다 / wide 벌린 턱보다 물체가 넓어 턱이 물체 위로 내려간다 / miss 다 닫아도 닿지 않는다 / near 놓은 뒤 여는 턱이 다른 자리에 놓은 물체에 닿을 수 있다
-- 턱마다 따로 본다. 물체는 움직이지 않는다고 본다(D8 gripper_tools.py와 같다). 실제 그리퍼는 세 턱이 함께 닫혀 먼저 닿은 턱이 물체를 밀 수 있다
-- 실제 장비에서 경로를 막는 검사는 D8 gripper_tools.py다. 그쪽은 장면 depth의 점으로 보고, 여기는 bbox로 본다
+- 턱마다 따로 본다. 물체는 움직이지 않는다고 본다. 실제 그리퍼는 세 턱이 함께 닫혀 먼저 닿은 턱이 물체를 밀 수 있다
+- 실제 장비에서 경로를 막는 검사는 위의 집기 전 검사다. 그쪽은 장면 depth의 점으로 보고, 여기는 bbox로 본다
 실행: 단독 실행 없음. app.py가 부른다
 """
 
@@ -58,7 +58,7 @@ from typing import Protocol
 import cv2
 import numpy as np
 
-GRIPPER_DOS: tuple[int, int, int, int] | None = (1, 0, 2, 3)  # 그리퍼 입력 1~4에 물린 컨트롤러 일반 DO 번호(0~7) 네 개. 교실 배선은 (0, 1, 2, 3)이다 (실습 1 시작 전에 넣는다)
+GRIPPER_DOS: tuple[int, int, int, int] | None = (1, 0, 2, 3)  # 그리퍼 입력 1~4에 물린 컨트롤러 일반 DO 번호(0~7) 네 개. 배선을 바꾸면 함께 고친다
 EXTRA_OFF_DOS = (4,)
 OPENED_DI, GRIPPED_DI, ERROR_DI = 0, 1, 2
 OFF_SETTLE_S = 0.3
@@ -74,7 +74,7 @@ GRIP_SIGNALS = {  # JRT 신호조합표. 파지 위치 번호: 그리퍼 입력 
 GRIP_WAIT_S = 3.0  # DO를 바꾼 뒤 다음 이동까지 기다리는 시간(s). 실제 장비에서는 JEGK_MOVE_S 이상이어야 한다. JRT GUI에서 속도를 낮춘 위치 번호를 쓰면 76 ÷ (75.8 × 속도 비율)초 이상으로 더 늘린다
 FAKE_CLOSE_S = 0.4  # 연습 그리퍼가 DO를 바꾼 뒤 다 닫히거나 열리는 데 걸린다고 가정한 시간(s). 강의용 가정이고 실제 그리퍼의 값이 아니다. GRIP_WAIT_S가 이보다 짧으면 연습 그리퍼가 경고한다
 JEGK_MOVE_S = 1.3  # JEGK가 끝에서 끝까지 여닫는 시간(s). 76 mm ÷ (75.8 mm/s × 출하 속도 80%) = 1.25 s를 올림 [계산: 사양값, 실측 전]
-GRIP_DEPTH_BY_CLASS: dict[str, float] = {"원통": 17.0, "주사위": 19.0}  # 물체 이름마다 다른 집는 깊이(mm). 예: {"상자": 15.0, "원통": 23.0}. 여기 없는 이름은 GRIP_DEPTH_MM(D9 앱은 pick_settings.json의 값)을 쓴다
+GRIP_DEPTH_BY_CLASS: dict[str, float] = {"원통": 17.0, "주사위": 19.0}  # 물체 이름마다 다른 집는 깊이(mm). 예: {"상자": 15.0, "원통": 23.0}. 여기 없는 이름은 GRIP_DEPTH_MM(앱은 pick_settings.json의 값)을 쓴다
 JAW_OPEN_DIAMETER_MM: float | None = 111.9  # 다 벌렸을 때 세 턱 안쪽 면에 닿는 원의 지름(mm). JRT 2D 도면 JEGK-4276-241001ASSY의 반지름 55.94. 턱에 부품을 덧붙였으면 단 상태에서 재서 바꾼다
 GRIPPER_BODY_LENGTH_MM = 125.0
 GRIPPER_BODY_DIAMETER_MM = 99.0
@@ -84,12 +84,12 @@ GRIPPER_ARM_OVERHANG_MM = 12.0
 JAW_THICK_MM: float | None = 8.0  # 턱 두께(mm). 물체 가운데에서 바깥 방향. 같은 도면
 JAW_WIDTH_MM: float | None = 14.0  # 턱 폭(mm). 턱이 움직이는 방향에 직각. 같은 도면
 JAW_CLOSED_DIAMETER_MM: float | None = 35.0  # 다 닫았을 때 세 턱 안쪽 면에 닿는 원의 지름(mm). 같은 도면의 반지름 17.5. 턱에 부품을 덧붙였으면 단 상태에서 재서 바꾼다
-GRIP_DEPTH_MM: float | None = 17.0  # 조 설정. 2번·5번에서 손가락 끝이 윗면 아래로 내려가는 깊이(mm). None이면 윗면 위 DOWN_MM에서 닫아 물체를 집지 않는다. 물체 높이 − 5 mm보다 깊거나 JAW_LENGTH_MM 이상이면 움직이기 전에 멈춘다. D9 앱은 이 값이 아니라 pick_settings.json의 GRIP_DEPTH_MM을 읽는다
+GRIP_DEPTH_MM: float | None = 17.0  # 조 설정. 2번·5번에서 손가락 끝이 윗면 아래로 내려가는 깊이(mm). None이면 윗면 위 DOWN_MM에서 닫아 물체를 집지 않는다. 물체 높이 − 5 mm보다 깊거나 JAW_LENGTH_MM 이상이면 움직이기 전에 멈춘다. 앱은 이 값이 아니라 pick_settings.json의 GRIP_DEPTH_MM을 읽는다
 JAW_LENGTH_MM: float | None = 28.0  # 벌린 턱 끝에서 그 위로 가장 먼저 걸리는 곳(턱 받침이나 그리퍼 몸체 밑면)까지(mm). 실제 장비에서 자로 재서 넣는다. 도면으로는 턱 막대가 턱 받침 위로 28 mm 나와 있어 그 값을 넣었다 [확인 필요: 실측]. 비어 있으면 실제 장비에서 윗면 아래로 내려가지 않는다
 
 
 def grip_depth(name: str, default: float | None) -> float | None:
-    """물체 이름의 집는 깊이. GRIP_DEPTH_BY_CLASS에 없으면 default. D8 1_pick_place.py와 D9 앱이 함께 쓴다."""
+    """물체 이름의 집는 깊이. GRIP_DEPTH_BY_CLASS에 없으면 default. 앱이 쓴다."""
     return GRIP_DEPTH_BY_CLASS.get(name, default)
 
 
@@ -134,9 +134,9 @@ def _safety_error(message: str) -> Exception:
 class RealGripper:
     """실제 JEGK. 로봇 연결(robot)의 set_do로 HCR-3A 컨트롤러 일반 DO 네 개(그리퍼 입력 1~4)를 위치 번호의 신호 조합으로 맞춘다.
 
-    grip, release는 DO를 바꾸고 여닫힘 신호(DI)를 확인한 뒤 돌아온다. 그 뒤 기다리는 시간은 1_pick_place.py가 GRIP_WAIT_S로 정한다.
-    disconnect는 DO를 바꾸지 않는다. 1_pick_place.py는 이동 중 멈춘 뒤에도 finally에서 disconnect를 부른다.
-    robot은 1_pick_place.py가 gripper보다 오래 열어 둔다(robot.close가 gripper.disconnect 뒤에 온다).
+    grip, release는 DO를 바꾸고 여닫힘 신호(DI)를 확인한 뒤 돌아온다. 그 뒤 기다리는 시간은 pick_engine.py가 GRIP_WAIT_S로 정한다.
+    disconnect는 DO를 바꾸지 않는다. pick_engine.py는 이동 중 멈춘 뒤에도 finally에서 disconnect를 부른다.
+    robot은 pick_engine.py가 gripper보다 오래 열어 둔다(robot.close가 gripper.disconnect 뒤에 온다).
     """
 
     def __init__(self, robot, dos: tuple[int, ...], wait_preset: int, grip_preset: int) -> None:
@@ -204,7 +204,7 @@ class RealGripper:
 def _settings_problem() -> str | None:
     """GRIPPER_DOS나 위치 번호를 쓸 수 없으면 그 이유. 쓸 수 있으면 None."""
     if GRIPPER_DOS is None:
-        return "gripper_tools.py의 GRIPPER_DOS가 비어 있습니다. 그리퍼 입력 1~4에 물린 DO 번호 네 개를 넣으세요. 교실 배선은 (0, 1, 2, 3)입니다."
+        return "gripper_tools.py의 GRIPPER_DOS가 비어 있습니다. 그리퍼 입력 1~4에 물린 DO 번호 네 개를 넣으세요. 지금 배선은 (1, 0, 2, 3)입니다."
     if len(GRIPPER_DOS) != 4 or len(set(GRIPPER_DOS)) != 4 or not all(type(d) is int and 0 <= d <= 7 for d in GRIPPER_DOS):
         return f"GRIPPER_DOS {GRIPPER_DOS}: 서로 다른 DO 번호(0~7) 네 개여야 합니다. 그리퍼 입력 1~4에 물린 순서로 넣으세요."
     if WAIT_PRESET not in WAIT_SIGNALS:
@@ -262,16 +262,16 @@ def checked_depth(depth, height_mm, jaw_length_mm: float | None, real: bool) -> 
     if depth is None:
         return None
     if not _is_num(depth) or depth <= 0:
-        raise SystemExit("GRIP_DEPTH_MM은 0보다 큰 숫자여야 합니다. D8은 gripper_tools.py, D9 앱은 pick_settings.json에서 고칩니다. 물체별 값은 gripper_tools.py의 GRIP_DEPTH_BY_CLASS에 있습니다.")
+        raise SystemExit("GRIP_DEPTH_MM은 0보다 큰 숫자여야 합니다. 앱에서 쓰는 값은 pick_settings.json에서 고칩니다. 물체별 값은 gripper_tools.py의 GRIP_DEPTH_BY_CLASS에 있습니다.")
     if not _is_num(height_mm):
-        raise SystemExit("base_target.json에 height_mm(물체 높이)가 없습니다. D6 2_to_base.py를 다시 실행하세요.")
+        raise SystemExit("base_target.json에 height_mm(물체 높이)가 없습니다. 2_to_base.py를 다시 실행하세요.")
     if depth > height_mm - FLOOR_CLEAR_MM:
         raise SystemExit(f"GRIP_DEPTH_MM {depth:g} mm가 물체 높이 {height_mm:.1f} mm − {FLOOR_CLEAR_MM:g} mm보다 깊어 손가락이 작업대에 닿습니다.")
     if jaw_length_mm is None:
         if real:
-            raise SystemExit("D8 gripper_tools.py의 JAW_LENGTH_MM이 비어 있습니다. 벌린 턱 끝에서 그 위로 가장 먼저 걸리는 곳(턱 받침이나 그리퍼 몸체 밑면)까지 자로 재서 넣으세요. 넣기 전에는 실제 장비에서 윗면 아래로 내려가지 않습니다.")
+            raise SystemExit("gripper_tools.py의 JAW_LENGTH_MM이 비어 있습니다. 벌린 턱 끝에서 그 위로 가장 먼저 걸리는 곳(턱 받침이나 그리퍼 몸체 밑면)까지 자로 재서 넣으세요. 넣기 전에는 실제 장비에서 윗면 아래로 내려가지 않습니다.")
     elif not _is_num(jaw_length_mm) or jaw_length_mm <= 0:
-        raise SystemExit("D8 gripper_tools.py의 JAW_LENGTH_MM은 0보다 큰 숫자여야 합니다.")
+        raise SystemExit("gripper_tools.py의 JAW_LENGTH_MM은 0보다 큰 숫자여야 합니다.")
     elif depth >= jaw_length_mm:
         raise SystemExit(f"GRIP_DEPTH_MM {depth:g} mm가 턱 길이 JAW_LENGTH_MM {jaw_length_mm:g} mm 이상이라 턱 받침이 물체 윗면에 닿습니다.")
     return float(depth)
@@ -310,12 +310,12 @@ def _read_image(path: Path) -> np.ndarray:
 
 
 def scene_points(code_dir: Path) -> tuple[np.ndarray, np.ndarray]:
-    """D5 장면 depth에서 잰 픽셀을 모두 베이스 좌표 점(3×N, mm)으로 바꾼다. 둘째 값은 점마다 목표 물체 마스크 안인가(N개)."""
+    """장면 depth에서 잰 픽셀을 모두 베이스 좌표 점(3×N, mm)으로 바꾼다. 둘째 값은 점마다 목표 물체 마스크 안인가(N개)."""
     target = _read_json(code_dir / "captures" / "target.json", "python camera/find_cylinder.py detect를 다시 실행하세요.")
     k = _read_json(code_dir / "config" / "intrinsics.json", "python tools/setup_tools.py intrinsics를 실행하세요.")
     t = np.array(_read_json(code_dir / "config" / "T_base_cam.json", "python tools/setup_tools.py home real을 실행하세요.").get("T_base_cam"), dtype=float)
     if "depth" not in target or "mask" not in target or t.shape != (4, 4) or any(key not in k for key in ("fx", "fy", "cx", "cy")):
-        raise SystemExit("집기 전 검사: D5 target.json의 depth·mask 경로, D6 intrinsics.json의 fx·fy·cx·cy, D6 T_base_cam.json의 4×4 행렬 중 빠진 것이 있습니다. find_cylinder.py와 tools/setup_tools.py home real을 다시 실행하세요.")
+        raise SystemExit("집기 전 검사: target.json의 depth·mask 경로, intrinsics.json의 fx·fy·cx·cy, T_base_cam.json의 4×4 행렬 중 빠진 것이 있습니다. find_cylinder.py와 tools/setup_tools.py home real을 다시 실행하세요.")
     depth = _read_image(code_dir / target["depth"])
     mask = _read_image(code_dir / target["mask"]) > 0
     v, u = np.nonzero(np.isfinite(depth) & (depth > 0))  # 빈 픽셀(NaN, 0)은 뺀다
@@ -371,7 +371,7 @@ def blocked_paths(points: np.ndarray, in_target: np.ndarray, x_mm: float, y_mm: 
 
 
 def draw_view(points: np.ndarray, in_target: np.ndarray, x_mm: float, y_mm: float, grip_z_mm: float, jaw0_deg: float, open_d: float, thick: float, width: float, found: list[str], closed_d: float, paths: list[str]) -> np.ndarray:
-    """위에서 본 그림(XY 평면, 위쪽이 +X, 왼쪽이 +Y. D7 place_map.png와 같다). 물체 가운데 둘레의 잰 점과 세 턱 자리를 그린다.
+    """위에서 본 그림(XY 평면, 위쪽이 +X, 왼쪽이 +Y). 물체 가운데 둘레의 잰 점과 세 턱 자리를 그린다.
 
     집는 높이보다 높은 점은 목표 물체면 파랑, 다른 것이면 주황이고, 낮은 점은 회색, 잰 depth가 없는 곳은 흰색이다. 턱 자리 네모는 비었으면 초록, 걸렸거나 확인하지 못했으면(found에 있으면) 빨강이다.
     회색 원은 다 벌린 턱의 안쪽이고, 턱 자리에서 가운데 쪽으로 그은 선은 턱이 다 닫힐 때까지 가는 길이다. 그 턱이 목표 물체에 먼저 닿지 않으면(paths에 있으면) 선이 빨강이다.
@@ -451,7 +451,7 @@ def check(
     if found or paths:
         raise SystemExit(
             "집기 전 검사: " + " / ".join(found + paths) + ". 아무 경유점으로도 움직이지 않았습니다. "
-            f"벌어지는 폭보다 넓거나 다 닫은 폭보다 가는 물체는 이 그리퍼로 집지 못합니다. 옆 물체는 치우고 D5 촬영부터 다시 하세요. {where}"
+            f"벌어지는 폭보다 넓거나 다 닫은 폭보다 가는 물체는 이 그리퍼로 집지 못합니다. 옆 물체는 치우고 촬영부터 다시 하세요. {where}"
         )
     directions = ", ".join(f"{deg:.0f}°" for deg in jaw_directions(jaw0_deg))
     return (
@@ -529,7 +529,7 @@ def jaw_spots(box: dict, x_mm: float, y_mm: float, jaw0_deg: float, gripper: dic
 def grasp(pick, place, raw: dict, target: dict, box: dict, gripper: dict, others: list[tuple[float, float]]) -> dict:
     """집는 자리와 놓는 자리 {x_mm, y_mm, z_mm, box, jaws}. pick, place는 경로 2번과 5번의 손가락 끝 자세다.
 
-    물체는 카메라로 잰 자리에 D6 보정(target − raw)을 더한 곳에 있다고 보고, 놓을 때는 손목이 돌아간 만큼 함께 돌려 옮긴다."""
+    물체는 카메라로 잰 자리에 보정(target − raw)을 더한 곳에 있다고 보고, 놓을 때는 손목이 돌아간 만큼 함께 돌려 옮긴다."""
     dx, dy = target["x_mm"] - raw["x_mm"], target["y_mm"] - raw["y_mm"]
     top, height = raw["z_mm"], raw.get("height_mm") or 0.0
     here = {**box, "x_mm": box["x_mm"] + dx, "y_mm": box["y_mm"] + dy}

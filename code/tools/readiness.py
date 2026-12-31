@@ -1,12 +1,12 @@
-"""D9 준비 점검 — D1~D8 결과가 시연 앱에 필요한 모양으로 있는지 M4~M12 항목마다 본다. 파일만 읽고 아무것도 쓰지 않는다.
+"""준비 점검 — 설정 파일이 시연 앱에 필요한 모양으로 있는지 M4~M12 항목마다 본다. 파일만 읽고 아무것도 쓰지 않는다.
 
 실행: python tools/readiness.py          연습 모드. 연습 파일(practice: true)도 통과로 본다
-      python tools/readiness.py real     실제 장비 모드. D6~D8 연습 파일은 「연습 값」으로 실패한다
-      (실행한다. 점검 대상은 이 파일의 부모 폴더 code/ 아래 D4~D9)
+      python tools/readiness.py real     실제 장비 모드. 연습 파일은 「연습 값」으로 실패한다
+      (실행한다. 점검 대상은 이 파일의 부모 폴더 code/)
 읽는 파일: intrinsics.json,
           2_to_base.py, T_base_cam.json, robot.json, offset.json, place.json, 2_move_path.py, gripper_tools.py,
           pick_settings.json
-점검 항목 함수 m4~m12는 {id, day, title, status, reason, fix} 딕셔너리 하나를 돌려준다. status는 'ok' | 'fail' | 'warn'. day는 고칠 파일이 있는 날이다.
+점검 항목 함수 m4~m12는 {id, title, status, reason, fix} 딕셔너리 하나를 돌려준다. status는 'ok' | 'fail' | 'warn'.
 run_all(root, real)이 9개를 모아 준다.
 
 놓을 곳은 클래스마다 한 자리다(M11, place_spots). place.json의 by_class[이름] 점이고, by_class가 없으면 공통 점(x_mm, y_mm, z_mm) 하나다.
@@ -37,7 +37,7 @@ def _load_module(path: Path) -> ModuleType:
     """이 경로의 파일을 모듈로 불러온다. 숫자로 시작하는 파일 이름(2_to_base.py)이라 importlib을 쓴다. 같은 경로는 한 번만 불러온다."""
     path = path.resolve()
     if path not in _MODULES:
-        name = f"_d9_ready_{path.stem}_{abs(hash(path))}"
+        name = f"_adv_ready_{path.stem}_{abs(hash(path))}"
         spec = importlib.util.spec_from_file_location(name, path)
         if spec is None or spec.loader is None:
             raise ImportError(path.as_posix())
@@ -96,12 +96,12 @@ def _is_int(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _result(item: str, day: str, title: str, status: str, reason: str, fix: str = "") -> dict:
-    return {"id": item, "day": day, "title": title, "status": status, "reason": reason, "fix": fix}
+def _result(item: str, title: str, status: str, reason: str, fix: str = "") -> dict:
+    return {"id": item, "title": title, "status": status, "reason": reason, "fix": fix}
 
 
-def _ok(item: str, day: str, title: str, reason: str) -> dict:
-    return _result(item, day, title, "ok", reason)
+def _ok(item: str, title: str, reason: str) -> dict:
+    return _result(item, title, "ok", reason)
 
 
 def _practice_fail(real: bool, data: dict) -> bool:
@@ -112,90 +112,91 @@ def _practice_fail(real: bool, data: dict) -> bool:
 
 
 def m4(root: Path, real: bool) -> dict:
-    day, title = "D6", "카메라 내부값 intrinsics.json, 2_to_base.py"
-    fix = "D6 실습 1 `tools/setup_tools.py intrinsics`"
+    title = "카메라 내부값 intrinsics.json, 2_to_base.py"
+    fix = "카메라를 연결하고 `python tools/setup_tools.py intrinsics`를 실행한다"
     to_base = root / "robot" / "2_to_base.py"
     if not to_base.exists() or _has_blank(to_base):
-        return _result("M4", day, title, "fail", "2_to_base.py가 없거나 빈칸(____)이 남아 있습니다.", "D6 실습 2: 빈칸을 모두 채운다")
+        return _result("M4", title, "fail", "2_to_base.py가 없거나 빈칸(____)이 남아 있습니다.", "git에서 파일을 다시 받는다")
     data, err = _read_json(root / "config" / "intrinsics.json")
     if data is None:
-        return _result("M4", day, title, "fail", err, fix)
+        return _result("M4", title, "fail", err, fix)
     if _practice_fail(real, data):
-        return _result("M4", day, title, "fail", "연습 값입니다 (practice: true). 실제 카메라로 저장한 값이 아닙니다.", fix)
+        return _result("M4", title, "fail", "연습 값입니다 (practice: true). 실제 카메라로 저장한 값이 아닙니다.", fix)
     bad = [k for k in ("fx", "fy", "cx", "cy") if not _is_num(data.get(k)) or data[k] <= 0]
     if bad:
-        return _result("M4", day, title, "fail", f"{', '.join(bad)}가 없거나 0 이하입니다.", fix)
-    return _ok("M4", day, title, "fx·fy·cx·cy가 숫자입니다.")
+        return _result("M4", title, "fail", f"{', '.join(bad)}가 없거나 0 이하입니다.", fix)
+    return _ok("M4", title, "fx·fy·cx·cy가 숫자입니다.")
 
 
 def m5(root: Path, real: bool) -> dict:
-    day, title = "D6", "카메라 위치 T_base_cam.json (손목 카메라, eye-in-hand)"
-    fix = "D7 덱 84~86쪽과 D7 README 「오늘 먼저」 1~3번을 따라 python tools/setup_tools.py handeye real로 eye_in_hand.json을 만든 뒤 python tools/setup_tools.py home real을 실행한다"
+    title = "카메라 위치 T_base_cam.json (손목 카메라, eye-in-hand)"
+    fix = "`python tools/setup_tools.py handeye real`로 eye_in_hand.json을 만든 뒤 `python tools/setup_tools.py home real`을 실행한다"
     path = root / "config" / "T_base_cam.json"
     data, err = _read_json(path)
     if data is None:
-        return _result("M5", day, title, "fail", err, fix)
+        return _result("M5", title, "fail", err, fix)
     if _practice_fail(real, data):
-        return _result("M5", day, title, "fail", "연습 값입니다 (practice: true). 보정으로 만든 값이 아닙니다.", fix)
+        return _result("M5", title, "fail", "연습 값입니다 (practice: true). 보정으로 만든 값이 아닙니다.", fix)
     setup = data.get("setup")
-    known = setup in ("eye_to_hand", "eye_in_hand")  # 손목 카메라(D6 tools/setup_tools.py home real). eye_to_hand는 예전 고정 카메라 보정 파일
+    known = setup in ("eye_to_hand", "eye_in_hand")  # 손목 카메라(tools/setup_tools.py home real). eye_to_hand는 예전 고정 카메라 보정 파일
     if not known and data.get("practice") is True:
-        return _result("M5", day, title, "warn", "연습 파일이라 실제 장비에서는 카메라 보정을 다시 해야 합니다.", fix)
+        return _result("M5", title, "warn", "연습 파일이라 실제 장비에서는 카메라 보정을 다시 해야 합니다.", fix)
     if not known:
-        return _result("M5", day, title, "fail", "`setup`이 \"eye_to_hand\"도 \"eye_in_hand\"도 아닙니다. 어느 보정으로 만든 파일인지 알 수 없습니다(예전 setup_tools.py home가 만든 파일일 수 있습니다).", fix)
+        return _result("M5", title, "fail", "`setup`이 \"eye_to_hand\"도 \"eye_in_hand\"도 아닙니다. 어느 보정으로 만든 파일인지 알 수 없습니다(예전 setup_tools.py home가 만든 파일일 수 있습니다).", fix)
     if setup == "eye_in_hand" and data.get("practice") is not True:  # 손-눈 보정 결과가 없으면 이 장비에서 보정한 값인지 알 수 없고 홈 포즈도 다시 저장하지 못한다
         _, err = _read_json(root / "config" / "eye_in_hand.json")
         if err:
-            return _result("M5", day, title, "fail" if real else "warn", f"D6 손-눈 보정 결과 {err}", fix)
+            return _result("M5", title, "fail" if real else "warn", f"손-눈 보정 결과 {err}", fix)
     if not (isinstance(data.get("date"), str) and data["date"].strip()):
-        return _result("M5", day, title, "fail", "보정 날짜(`date`)가 없습니다.", fix)
+        return _result("M5", title, "fail", "보정 날짜(`date`)가 없습니다.", fix)
     try:
         _load_module(root / "robot" / "2_to_base.py").load_extrinsic(path)  # 4×4, 회전 행렬, mm 단위 검사
     except SystemExit as e:
-        return _result("M5", day, title, "fail", str(e), fix)
+        return _result("M5", title, "fail", str(e), fix)
     wrist = ". 손목 카메라라 사진은 로봇이 홈 포즈일 때만 찍습니다" if setup == "eye_in_hand" else ""
-    return _ok("M5", day, title, f"{setup}, 보정 날짜 {data['date']}{wrist}")
+    return _ok("M5", title, f"{setup}, 보정 날짜 {data['date']}{wrist}")
 
 
 def m6(root: Path, real: bool) -> dict:
-    day, title = "D6", "로봇 안전값 robot.json"
-    make = "로봇을 홈 포즈에 두고 D6에서 `python tools/setup_tools.py home real`을 실행하면 만들어진다 (D6 실습 1). 연습만 하는 노트북은 D6에서 `python 0_make_sample.py`"
-    fix = "이유에 나온 값을 `robot.json`에서 고친다. `tools/setup_tools.py home real`을 다시 실행하면 `offset.json`이 지워지므로, 보정을 이미 잰 조는 먼저 강사에게 묻는다"
+    title = "로봇 안전값 robot.json"
+    make = "로봇을 홈 포즈에 두고 `python tools/setup_tools.py home real`을 실행하면 만들어진다"
+    fix = "이유에 나온 값을 `robot.json`에서 고친다. `tools/setup_tools.py home real`을 다시 실행하면 `offset.json`이 지워지므로, 이미 잰 보정이 있으면 먼저 복사해 둔다"
     path = root / "config" / "robot.json"
     data, err = _read_json(path)
     if data is None:
-        return _result("M6", day, title, "fail", err, fix if path.exists() else make)
+        return _result("M6", title, "fail", err, fix if path.exists() else make)
     try:
         limits = _load_module(root / "robot" / "robot_io.py").load_limits(path)
     except SystemExit as e:
-        return _result("M6", day, title, "fail", str(e), fix)
+        return _result("M6", title, "fail", str(e), fix)
     if _practice_fail(real, data):
-        return _result("M6", day, title, "fail", "연습 값입니다 (practice: true). 실제 로봇의 파일이 아닙니다.", make)
+        return _result("M6", title, "fail", "연습 값입니다 (practice: true). 실제 로봇의 파일이 아닙니다.", make)
     if data.get("practice") is not True and not (isinstance(limits.ip, str) and limits.ip.strip()):  # 연습 파일은 로봇에 접속하지 않아 ip가 비어 있다
-        return _result("M6", day, title, "fail", "robot.json의 `ip`가 비어 있습니다.", fix)
-    return _ok("M6", day, title, f"load_limits 통과, ip {limits.ip or '없음(연습 파일)'}")
+        return _result("M6", title, "fail", "robot.json의 `ip`가 비어 있습니다.", fix)
+    return _ok("M6", title, f"load_limits 통과, ip {limits.ip or '없음(연습 파일)'}")
 
 
 def m7(root: Path, real: bool) -> dict:
-    day, title = "D6", "위치 보정 offset.json"
-    fix = "D6 실습 4의 5회 측정 뒤 실습 5 `tools/setup_tools.py offset`"
+    title = "위치 보정 offset.json"
+    fix = "물체 자리를 바꿔 가며 `python tools/setup_tools.py move real`로 5번 이동해 자로 오차를 재고, `tools/setup_tools.py`의 ERROR_DX_MM, ERROR_DY_MM에 넣은 뒤 `python tools/setup_tools.py offset`을 실행한다"
     data, err = _read_json(root / "config" / "offset.json")
     if data is None:
         if (root / "config" / "offset.json").exists():
-            return _result("M7", day, title, "fail", err, fix)
-        note = "보정 없이(dx 0, dy 0) 움직입니다. D6에서 잰 평균 오차만큼 어긋날 수 있습니다." if real else "연습은 보정 없이 진행합니다."
-        return _result("M7", day, title, "warn", f"offset.json이 없습니다. {note}", fix)
+            return _result("M7", title, "fail", err, fix)
+        if not real:
+            return _ok("M7", title, "연습에는 필요 없습니다. 보정 없이 진행합니다.")
+        return _result("M7", title, "warn", "offset.json이 없습니다. 보정 없이 움직이므로, 로봇이 한쪽으로 치우쳐 있으면 그만큼 어긋납니다. 치우침이 없으면 만들지 않아도 됩니다.", fix)
     if _practice_fail(real, data):
-        return _result("M7", day, title, "fail", "연습 값입니다 (practice: true).", fix)
+        return _result("M7", title, "fail", "연습 값입니다 (practice: true).", fix)
     if not (_is_num(data.get("dx_mm")) and _is_num(data.get("dy_mm"))):
-        return _result("M7", day, title, "fail", "dx_mm, dy_mm가 숫자가 아닙니다.", fix)
+        return _result("M7", title, "fail", "dx_mm, dy_mm가 숫자가 아닙니다.", fix)
     limit = _constant(root / "robot" / "2_move_path.py", "OFFSET_LIMIT_MM")
     if not _is_num(limit):
-        return _result("M7", day, title, "fail", "2_move_path.py의 OFFSET_LIMIT_MM을 읽을 수 없어 크기를 견주지 못합니다.", "git에서 파일을 다시 받는다")
+        return _result("M7", title, "fail", "2_move_path.py의 OFFSET_LIMIT_MM을 읽을 수 없어 크기를 견주지 못합니다.", "git에서 파일을 다시 받는다")
     size = math.hypot(data["dx_mm"], data["dy_mm"])
     if size > limit:
-        return _result("M7", day, title, "fail", f"보정 크기 {size:.1f} mm가 한도 {limit:g} mm보다 큽니다. 단위나 부호를 확인하세요.", fix)
-    return _ok("M7", day, title, f"보정 크기 {size:.1f} mm")
+        return _result("M7", title, "fail", f"보정 크기 {size:.1f} mm가 한도 {limit:g} mm보다 큽니다. 단위나 부호를 확인하세요.", fix)
+    return _ok("M7", title, f"보정 크기 {size:.1f} mm")
 
 
 # ---------- M8 ~ M11 ----------
@@ -216,52 +217,52 @@ def _origin(place: dict, name: str) -> tuple[float, float, float] | None:
 
 
 def m8(root: Path, real: bool) -> dict:
-    day, title = "D7", "놓을 곳 place.json"
-    fix = "D7 실습 1 `tools/setup_tools.py place`"
+    title = "놓을 곳 place.json"
+    fix = "놓을 곳에 물체를 두고 촬영한 뒤 `python tools/setup_tools.py place`를 실행한다"
     data, err = _read_json(root / "config" / "place.json")
     if data is None:
-        return _result("M8", day, title, "fail", err, fix)
+        return _result("M8", title, "fail", err, fix)
     if _practice_fail(real, data):
-        return _result("M8", day, title, "fail", "연습 값입니다 (practice: true). 실제 장비에서 저장한 놓을 곳이 아닙니다.", fix)
+        return _result("M8", title, "fail", "연습 값입니다 (practice: true). 실제 장비에서 저장한 놓을 곳이 아닙니다.", fix)
     move_path = root / "robot" / "2_move_path.py"
     if not move_path.exists() or _has_blank(move_path):
-        return _result("M8", day, title, "fail", "2_move_path.py가 없거나 빈칸(____)이 남아 있습니다.", "D7 실습 2: 빈칸을 모두 채운다")
+        return _result("M8", title, "fail", "2_move_path.py가 없거나 빈칸(____)이 남아 있습니다.", "git에서 파일을 다시 받는다")
     by_class = data.get("by_class")
     if _point(data) is None and not (isinstance(by_class, dict) and any(_point(v) for v in by_class.values())):
-        return _result("M8", day, title, "fail", "놓을 곳 점(x_mm, y_mm, z_mm)이 없습니다.", fix)
-    return _ok("M8", day, title, "놓을 곳이 있습니다.")
+        return _result("M8", title, "fail", "놓을 곳 점(x_mm, y_mm, z_mm)이 없습니다.", fix)
+    return _ok("M8", title, "놓을 곳이 있습니다.")
 
 
 def m9(root: Path, real: bool) -> dict:
-    day, title = "D8", "그리퍼 DO 번호·기다림 gripper_tools.py"
-    fix = "D8 README 「0. 준비」 5번: 그리퍼 입력 1~4에 물린 DO 번호 네 개를 `GRIPPER_DOS`에 넣는다(교실 배선은 (0, 1, 2, 3))"
+    title = "그리퍼 DO 번호·기다림 gripper_tools.py"
+    fix = "그리퍼 입력 1~4에 물린 DO 번호 네 개를 `robot/gripper_tools.py`의 `GRIPPER_DOS`에 넣는다(지금 배선은 (1, 0, 2, 3))"
     path = root / "robot" / "gripper_tools.py"
     if not path.exists():
-        return _result("M9", day, title, "fail", "gripper_tools.py가 없습니다.", fix)
+        return _result("M9", title, "fail", "gripper_tools.py가 없습니다.", fix)
     if _has_blank(path):
-        return _result("M9", day, title, "fail", "gripper_tools.py에 빈칸(____)이 남아 있습니다.", fix)
+        return _result("M9", title, "fail", "gripper_tools.py에 빈칸(____)이 남아 있습니다.", fix)
     dos = _constant(path, "GRIPPER_DOS")
     if not (isinstance(dos, tuple) and len(dos) == 4 and all(_is_int(d) and 0 <= d <= 7 for d in dos)):
-        return _result("M9", day, title, "fail", f"GRIPPER_DOS {dos}: DO 번호(0~7) 네 개가 아닙니다.", fix)
+        return _result("M9", title, "fail", f"GRIPPER_DOS {dos}: DO 번호(0~7) 네 개가 아닙니다.", fix)
     if len(set(dos)) != 4:
-        return _result("M9", day, title, "fail", f"GRIPPER_DOS {dos}에 같은 DO 번호가 있습니다.", "그리퍼 입력 1~4는 서로 다른 DO에 물려 있다. 배선대로 서로 다른 번호 네 개를 넣는다")
+        return _result("M9", title, "fail", f"GRIPPER_DOS {dos}에 같은 DO 번호가 있습니다.", "그리퍼 입력 1~4는 서로 다른 DO에 물려 있다. 배선대로 서로 다른 번호 네 개를 넣는다")
     wait, need = _constant(path, "GRIP_WAIT_S"), _constant(path, "JEGK_MOVE_S")
     if real and _is_num(wait) and _is_num(need) and wait < need:
-        return _result("M9", day, title, "fail", f"GRIP_WAIT_S {wait:g} s가 JEGK가 다 여닫는 시간 {need:g} s보다 짧습니다.", f"gripper_tools.py의 GRIP_WAIT_S를 {need:g} 이상으로 바꾼다")
-    return _ok("M9", day, title, f"GRIPPER_DOS {dos}, GRIP_WAIT_S {wait}")
+        return _result("M9", title, "fail", f"GRIP_WAIT_S {wait:g} s가 JEGK가 다 여닫는 시간 {need:g} s보다 짧습니다.", f"gripper_tools.py의 GRIP_WAIT_S를 {need:g} 이상으로 바꾼다")
+    return _ok("M9", title, f"GRIPPER_DOS {dos}, GRIP_WAIT_S {wait}")
 
 
 def m10(root: Path, real: bool) -> dict:
-    day, title = "D6", "촬영 대기 자세 (home_joints_deg, home_tool_pose)"
-    fix = "로봇을 사진 찍는 자세에 두고 D6에서 `python tools/setup_tools.py home real`을 실행한다. 연습만 하는 노트북은 `python tools/setup_tools.py home`"
+    title = "촬영 대기 자세 (home_joints_deg, home_tool_pose)"
+    fix = "로봇을 사진 찍는 자세에 두고 `python tools/setup_tools.py home real`을 실행한다"
     data, err = _read_json(root / "config" / "robot.json")
     if data is None:
-        return _result("M10", day, title, "fail", err, fix)
+        return _result("M10", title, "fail", err, fix)
     joints, tool = data.get("home_joints_deg"), data.get("home_tool_pose")
     for key, value in (("home_joints_deg", joints), ("home_tool_pose", tool)):
         if not (isinstance(value, list) and len(value) == 6 and all(_is_num(a) for a in value)):
-            return _result("M10", day, title, "fail", f"{key}가 비어 있거나 숫자 6개가 아닙니다.", fix)
-    return _ok("M10", day, title, "촬영 대기 자세가 저장되어 있습니다.")
+            return _result("M10", title, "fail", f"{key}가 비어 있거나 숫자 6개가 아닙니다.", fix)
+    return _ok("M10", title, "촬영 대기 자세가 저장되어 있습니다.")
 
 
 def place_spots(root: Path) -> dict:
@@ -291,23 +292,23 @@ def place_spots(root: Path) -> dict:
 
 
 def m11(root: Path, real: bool) -> dict:
-    day, title = "D7", "클래스마다 놓을 곳 한 자리 (place.json by_class)"
-    fix = "D7 실습 1 `tools/setup_tools.py place class`로 그 클래스의 놓을 곳을 다시 저장한다"
+    title = "클래스마다 놓을 곳 한 자리 (place.json by_class)"
+    fix = "`python tools/setup_tools.py place class`로 그 클래스의 놓을 곳을 다시 저장한다"
     spots = place_spots(root)
     if spots["problem"]:
         if _read_json(root / "config" / "place.json")[0] is None:
-            return _result("M11", day, title, "fail", spots["problem"], "위 M8(`place.json`)을 먼저 고친다")
-        return _result("M11", "D6", title, "fail", spots["problem"], "위 M6(`robot.json`)을 먼저 고친다")
+            return _result("M11", title, "fail", spots["problem"], "위 M8(`place.json`)을 먼저 고친다")
+        return _result("M11", title, "fail", spots["problem"], "위 M6(`robot.json`)을 먼저 고친다")
     problem = next((c["problem"] for c in spots["classes"] if c["problem"]), "")
     if problem:
-        return _result("M11", day, title, "fail", problem, fix)
+        return _result("M11", title, "fail", problem, fix)
     outside = [c["key"] for c in spots["classes"] if c["outside"]]
     if outside:
-        return _result("M11", day, title, "warn", f"놓을 곳이 작업 범위 X, Y 밖입니다: {', '.join(outside)}. 로봇은 그 자리로 갑니다. 그 자리의 높이와 주변이 비었는지는 코드가 확인하지 못합니다.", "「놓을 곳」 그림을 보고, 그 자리를 눈으로 확인한다")
-    return _ok("M11", day, title, f"놓을 곳 {len(spots['classes'])}개가 모두 작업 범위 안입니다.")
+        return _result("M11", title, "warn", f"놓을 곳이 작업 범위 X, Y 밖입니다: {', '.join(outside)}. 로봇은 그 자리로 갑니다. 그 자리의 높이와 주변이 비었는지는 코드가 확인하지 못합니다.", "「놓을 곳」 그림을 보고, 그 자리를 눈으로 확인한다")
+    return _ok("M11", title, f"놓을 곳 {len(spots['classes'])}개가 모두 작업 범위 안입니다.")
 
 
-SETTING_RULES = (  # pick_settings.json 키: (맞는 값인지, 틀렸을 때 문장). 없는 키는 D7 2_move_path.py 값을 쓴다
+SETTING_RULES = (  # pick_settings.json 키: (맞는 값인지, 틀렸을 때 문장). 없는 키는 2_move_path.py 값을 쓴다
     ("SAFE_Z_MM", lambda v: _is_num(v) and v > 0, "SAFE_Z_MM이 0보다 큰 숫자가 아닙니다."),
     ("DOWN_MM", lambda v: _is_num(v) and v > 0, "DOWN_MM이 0보다 큰 숫자가 아닙니다."),
     ("GRIP_DEPTH_MM", lambda v: _is_num(v) and v > 0, "GRIP_DEPTH_MM이 0보다 큰 숫자가 아닙니다."),
@@ -338,52 +339,52 @@ def _grip_floor_error(root: Path, robot: dict) -> str:
     return f"z_min_mm·작업 범위 Z 하한 중 높은 값 {floor:.1f} mm가 집는 높이 Z {allowed:.1f} mm보다 높아 손가락이 윗면 아래로 내려가지 못합니다. 작업대 Z {table:.1f} mm. {allowed:.1f} mm 이하로 낮춥니다."
 
 
-def _m12_robot_problem(root: Path) -> tuple[str, str, str] | None:
-    """실제 장비: robot.json의 그리퍼 길이나 Z 하한이 틀렸으면 (고칠 파일이 있는 날, 이유, 고칠 것)."""
+def _m12_robot_problem(root: Path) -> tuple[str, str] | None:
+    """실제 장비: robot.json의 그리퍼 길이나 Z 하한이 틀렸으면 (이유, 고칠 것)."""
     robot, err = _read_json(root / "config" / "robot.json")
     if robot is None:
-        return "D6", err, "위 M6(`robot.json`)을 먼저 고친다"
+        return err, "위 M6(`robot.json`)을 먼저 고친다"
     offset = robot.get("tool_offset_mm")
     if not (_is_num(offset) and offset > 0):  # 펜던트 TCP가 0이라 그리퍼 길이를 robot.json에 넣지 않으면 플랜지를 손가락 끝 자리로 보내 그리퍼가 작업대에 부딪힌다
-        return "D6", "robot.json의 tool_offset_mm(플랜지 → 손가락 끝 mm)이 비어 있거나 0입니다.", "그리퍼를 단 뒤 플랜지 면에서 다 닫은 손가락 끝까지 자로 재어 `robot.json`의 `tool_offset_mm`에 적는다 (12/22 실측 177. D8 README 「0. 준비」 6번)"
+        return "robot.json의 tool_offset_mm(플랜지 → 손가락 끝 mm)이 비어 있거나 0입니다.", "그리퍼를 단 뒤 플랜지 면에서 다 닫은 손가락 끝까지 자로 재어 `robot.json`의 `tool_offset_mm`에 적는다 (12/22 실측 177)"
     low = _grip_floor_error(root, robot)
     if low:
-        return "D6", low, "강사와 함께 `robot.json`의 `z_min_mm`과 `workspace_mm`의 `z` 첫째 값을 작업대 Z + 5 mm로 낮춘다 (D8 README 「0. 준비」 8번)"
+        return low, "`robot.json`의 `z_min_mm`과 `workspace_mm`의 `z` 첫째 값을 작업대 Z + 5 mm로 낮춘다"
     return None
 
 
-def _m12_settings_problem(root: Path, real: bool, data: dict, fix: str) -> tuple[str, str, str] | None:
-    """pick_settings.json이나 D8 턱 길이가 틀렸으면 (고칠 파일이 있는 날, 이유, 고칠 것)."""
+def _m12_settings_problem(root: Path, real: bool, data: dict, fix: str) -> tuple[str, str] | None:
+    """pick_settings.json이나 턱 길이가 틀렸으면 (이유, 고칠 것)."""
     if _practice_fail(real, data):
-        return "D9", "연습 값입니다 (practice: true). 실제 그리퍼로 정한 값이 아닙니다.", fix
+        return "연습 값입니다 (practice: true). 실제 그리퍼로 정한 값이 아닙니다.", fix
     if real and data.get("GRIP_DEPTH_MM") is None:  # 그리퍼를 단 날에 없으면 손가락이 윗면 위 DOWN_MM에서 닫혀 허공을 집는다
-        return "D9", "GRIP_DEPTH_MM(윗면 아래로 손가락 끝이 내려가는 깊이)이 없습니다.", fix
+        return "GRIP_DEPTH_MM(윗면 아래로 손가락 끝이 내려가는 깊이)이 없습니다.", fix
     jaw_length = _constant(root / "robot" / "gripper_tools.py", "JAW_LENGTH_MM")
     if real and not (_is_num(jaw_length) and jaw_length > 0):  # 없으면 실제 장비 「경로」 단계가 윗면 아래로 내려가지 않고 멈춘다
-        return "D8", "gripper_tools.py의 JAW_LENGTH_MM(벌린 턱 끝에서 턱 받침까지 mm)이 비어 있습니다.", "벌린 턱 끝에서 그 위로 가장 먼저 걸리는 곳(턱 받침이나 그리퍼 몸체 밑면)까지 자로 재어 D8 `gripper_tools.py`의 `JAW_LENGTH_MM`에 넣는다"
+        return "gripper_tools.py의 JAW_LENGTH_MM(벌린 턱 끝에서 턱 받침까지 mm)이 비어 있습니다.", "벌린 턱 끝에서 그 위로 가장 먼저 걸리는 곳(턱 받침이나 그리퍼 몸체 밑면)까지 자로 재어 `gripper_tools.py`의 `JAW_LENGTH_MM`에 넣는다"
     bad = next((msg for key, good, msg in SETTING_RULES if data.get(key) is not None and not good(data[key])), "")
-    return ("D9", bad, fix) if bad else None
+    return (bad, fix) if bad else None
 
 
 def m12(root: Path, real: bool) -> dict:
-    day, title = "D9", "그리퍼 길이·하강·손목 설정 (robot.json tool_offset_mm, pick_settings.json)"
-    fix = "강사와 실제 그리퍼 값(GRIP_DEPTH_MM, 손목 범위, 턱 대칭)을 정해 `pick_settings.json`에 적고 `practice`를 false로 바꾼다"
+    title = "그리퍼 길이·하강·손목 설정 (robot.json tool_offset_mm, pick_settings.json)"
+    fix = "실제 그리퍼 값(GRIP_DEPTH_MM, 손목 범위, 턱 대칭)을 정해 `pick_settings.json`에 적고 `practice`를 false로 바꾼다"
     path = root / "config" / "pick_settings.json"
     bad = _m12_robot_problem(root) if real else None
     if bad is None and real and not path.exists():  # 파일이 없으면 GRIP_DEPTH_MM도 없어 손가락이 윗면 위에서 닫힌다. 집지 못해도 완주로 남는다
-        bad = "D9", "pick_settings.json이 없습니다. 실제 장비는 이 파일의 GRIP_DEPTH_MM이 있어야 물체를 집습니다.", fix
+        bad = "pick_settings.json이 없습니다. 실제 장비는 이 파일의 GRIP_DEPTH_MM이 있어야 물체를 집습니다.", fix
     if bad:
-        return _result("M12", bad[0], title, "fail", *bad[1:])
+        return _result("M12", title, "fail", *bad)
     if not path.exists():
-        return _result("M12", day, title, "warn", "pick_settings.json이 없어 D7 2_move_path.py의 DOWN_MM, 손목 범위와 2지 그리퍼(180°)로 경로를 만듭니다.", fix)
+        return _result("M12", title, "warn", "pick_settings.json이 없어 2_move_path.py의 DOWN_MM, 손목 범위와 2지 그리퍼(180°)로 경로를 만듭니다.", fix)
     data, err = _read_json(path)
     if data is None:
-        return _result("M12", day, title, "fail", err, fix)
+        return _result("M12", title, "fail", err, fix)
     bad = _m12_settings_problem(root, real, data, fix)
     if bad:
-        return _result("M12", bad[0], title, "fail", *bad[1:])
+        return _result("M12", title, "fail", *bad)
     shown = ", ".join(f"{key} {data[key]}" for key, _, _ in SETTING_RULES if data.get(key) is not None)
-    return _ok("M12", day, title, shown or "덮어쓰는 값이 없어 D7 2_move_path.py 값을 씁니다.")
+    return _ok("M12", title, shown or "덮어쓰는 값이 없어 2_move_path.py 값을 씁니다.")
 
 
 CHECKS = (m4, m5, m6, m7, m8, m9, m10, m11, m12)
@@ -392,7 +393,7 @@ CHECKS = (m4, m5, m6, m7, m8, m9, m10, m11, m12)
 def run_all(root: Path, real: bool, nooffset: bool = False) -> list[dict]:
     """M4~M12를 순서대로 점검한 결과. root는 code/ 폴더, real이면 실제 장비 모드. nooffset이면 M7은 offset.json을 보지 않고 경고만 낸다."""
     # 앱을 nooffset으로 열면 pick_engine이 offset.json을 읽지 않으므로 M7도 읽지 않는다
-    skipped = _result("M7", "D6", "위치 보정 offset.json", "warn", "nooffset으로 열어 offset.json을 쓰지 않습니다. 보정 없이 움직입니다.", "보정하려면 nooffset 없이 다시 연다")
+    skipped = _result("M7", "위치 보정 offset.json", "warn", "nooffset으로 열어 offset.json을 쓰지 않습니다. 보정 없이 움직입니다.", "보정하려면 nooffset 없이 다시 연다")
     return [skipped if nooffset and check is m7 else check(Path(root), real) for check in CHECKS]
 
 
@@ -403,7 +404,7 @@ def main() -> None:
     print(f"준비 점검 — {'실제 장비' if real else '연습'} 모드")
     results = run_all(ROOT, real, "nooffset" in sys.argv[1:])
     for r in results:
-        print(f"{r['id']:<4}{SYMBOLS[r['status']]:<8}{r['day']:<8}{r['title']}")
+        print(f"{r['id']:<4}{SYMBOLS[r['status']]:<8}{r['title']}")
         if r["status"] != "ok":
             print(f"      이유: {r['reason']}\n      고치기: {r['fix']}")
     passed = sum(r["status"] == "ok" for r in results)

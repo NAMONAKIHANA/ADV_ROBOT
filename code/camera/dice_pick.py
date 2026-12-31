@@ -282,7 +282,7 @@ def capture():
 
 
 class CameraSession:
-    """D9 요청 잠금 안에서 쓰는 촬영용 연결이다."""
+    """앱 요청 잠금 안에서 쓰는 촬영용 연결이다."""
 
     def __init__(self):
         self._camera = None

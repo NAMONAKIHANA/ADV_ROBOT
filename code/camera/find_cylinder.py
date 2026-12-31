@@ -1,7 +1,7 @@
-"""D8 실제 장비 1~3단계 — dice_pick 방식(높이)으로 원통이나 주사위 하나를 찾아 D5, D6 결과 파일을 만든다.
+"""실제 장비 1~3단계 — dice_pick 방식(높이)으로 원통이나 주사위 하나를 찾아 결과 파일을 만든다.
 
 실행: python camera/find_cylinder.py          촬영, 검출, 좌표변환을 차례로 한다 (놓을 곳을 저장하기 전에 쓴다)
-      python camera/find_cylinder.py capture | detect | base   한 단계만 (2_run_all.py real과 D9 앱이 부른다)
+      python camera/find_cylinder.py capture | detect | base   한 단계만 (2_run_all.py real과 앱이 부른다)
 필요: setup_tools.py robot가 만든 robot.json, T_base_cam.json. 로봇은 홈 포즈에 있어야 한다
 로봇은 상태만 읽고 움직이지 않는다. 펜던트 스크립트도 필요 없다.
 클래스는 CLASSES의 높이와 폭 범위로 정한다. 어느 범위에도 들지 않으면 멈춘다.
@@ -192,7 +192,7 @@ def find_new(*, frame=None, save_image=write_image, timings=None) -> tuple[str, 
     else:
         k, depth = frame["intrinsics"], frame["depth"]
     if t.shape != (4, 4) or not np.isfinite(t).all():
-        raise SystemExit("D6 T_base_cam.json의 4×4 보정 행렬을 확인하세요.")
+        raise SystemExit("T_base_cam.json의 4×4 보정 행렬을 확인하세요.")
     try:
         began = time.perf_counter_ns()
         points, valid = dice_pick.base_points(depth, (k["fx"], k["fy"], k["cx"], k["cy"]), t)

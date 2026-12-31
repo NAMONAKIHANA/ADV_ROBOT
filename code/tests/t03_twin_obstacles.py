@@ -1,4 +1,4 @@
-"""Unit tests for D9 independent depth obstacle extraction and persistence."""
+"""Unit tests for independent depth obstacle extraction and persistence."""
 
 import sys
 from pathlib import Path

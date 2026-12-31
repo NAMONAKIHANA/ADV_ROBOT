@@ -1,4 +1,4 @@
-"""Unit tests for D9 full-body collision checker, surface-aware placement, and detour planner."""
+"""Unit tests for full-body collision checker, surface-aware placement, and detour planner."""
 
 import sys
 from pathlib import Path
